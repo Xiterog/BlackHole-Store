@@ -227,6 +227,125 @@ The manifest carries only the entrypoint, compatibility date and assets. It does
 
 ---
 
+## Self-hosting on your own Cloudflare account (free, 24/7)
+
+On Freebuff Sites the environment belongs to the platform. It can be unpublished from outside the project, and
+while it is, every URL answers a plain `Not found`. Running the same code on your own Cloudflare account removes
+that middle layer: the Worker is always on, nothing sleeps, there is no watermark, and the free plan covers this
+store by a wide margin.
+
+| Free-plan limit | Allowance | This store |
+| --- | --- | --- |
+| Worker requests | 100,000 / day | ~200 / day |
+| Worker CPU per request | 10 ms | ~2 ms; only the `/blackhole` login is heavy |
+| D1 | 5 GB per account, 500 MB per database, 5M rows read + 100k written per day | a few MB |
+| R2 | 10 GB stored, free egress | under 1 MB |
+| Static assets | unlimited, not billed as requests | ~1.3 MB `dist/` |
+| Custom domain | included, free TLS | `blackhole.flerix.cc` |
+
+No card is required for the free plan, and static requests do not count against the 100,000.
+
+### 1. Point the CLI at your own account
+
+```bash
+npm ci
+npx wrangler login          # opens the browser once
+npx wrangler whoami         # must name your account, not a platform one
+```
+
+On a headless machine, skip `login` and export `CLOUDFLARE_API_TOKEN` (Workers Scripts: Edit, D1: Edit,
+R2: Edit, plus Zone: DNS: Edit if you add the domain from the CLI) and `CLOUDFLARE_ACCOUNT_ID`.
+
+### 2. Create the two bindings
+
+```bash
+npx wrangler d1 create blackhole-db
+npx wrangler r2 bucket create blackhole-media
+```
+
+Copy the `database_id` printed by the first command into `wrangler.toml`, replacing the all-zero placeholder:
+
+```toml
+[[d1_databases]]
+binding = "DB"
+database_name = "blackhole-db"
+database_id = "<the id from the command above>"
+```
+
+The bucket name already matches `bucket_name = "blackhole-media"`. The schema and the seeded catalogue are
+created by the Worker on the first request, so no migration step is needed.
+
+### 3. Build and set the secrets
+
+```bash
+npm run build
+npx wrangler secret put SESSION_SECRET     # e.g. openssl rand -hex 32
+npx wrangler secret put ADMIN_EMAIL
+npx wrangler secret put ADMIN_PASSWORD      # 10+ characters
+```
+
+Set `ADMIN_EMAIL` + `ADMIN_PASSWORD` **before the first request**, so the one-time `/blackhole` setup window is
+closed from the moment the site is reachable. Optional secrets: `RESEND_API_KEY`, `RESEND_FROM`,
+`SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `AAMARPAY_STORE_ID`, `AAMARPAY_SIGNATURE_KEY`. To set several
+at once, use `npx wrangler secret bulk secrets.json` and delete the file afterwards.
+
+The public settings (`APP_NAME`, `PAYMENTS_MODE`, `BKASH_NUMBER`, `LTC_ADDRESS`, `LTC_BDT_RATE`, `USDT_BDT_RATE`)
+already live in the `[vars]` block of `wrangler.toml`. `wrangler deploy` applies that file in full, so unlike the
+Freebuff manifest they do not need to be duplicated as secrets, and `compatibility_flags` such as `nodejs_compat`
+would apply here too. Keep the Worker free of Node built-ins anyway.
+
+### 4. Deploy
+
+```bash
+npx wrangler deploy
+```
+
+This uploads the bundled Worker (`main = "worker/index.ts"`) with `dist/` as its static assets and prints a
+`https://blackhole-marketplace.<your-subdomain>.workers.dev` URL that works immediately.
+
+### 5. Attach `blackhole.flerix.cc`
+
+If the `flerix.cc` zone is in the same Cloudflare account, add the route to `wrangler.toml` and redeploy:
+
+```toml
+[[routes]]
+pattern = "blackhole.flerix.cc"
+custom_domain = true
+```
+
+Otherwise use **Workers & Pages → blackhole-marketplace → Settings → Domains & Routes → Add custom domain**, which
+creates the DNS record for you. Then delete the old CNAME that points at the Freebuff hostname (currently
+`*.customers.freebuff.site`) so the two do not fight over the name.
+
+### 6. Verify
+
+```bash
+curl -s https://blackhole.flerix.cc/api/health
+# {"ok":true,"database":true,"media":true,"session":true}
+```
+
+A `database: false` means the `DB` id in `wrangler.toml` was not replaced; `media: false` means the bucket is
+missing or not bound as `FILES`.
+
+### 7. Data and accounts
+
+A fresh database seeds the catalogue and nothing else: add products, images, delivery keys and coupons in
+`/blackhole`. The Freebuff-provisioned D1 cannot be exported from a chat that has no credentials for it — if you
+have real orders there, ask Freebuff support for a `wrangler d1 export` dump and import it into the new database
+with `npx wrangler d1 execute blackhole-db --file dump.sql --remote` before opening the store.
+
+Once the domain resolves to your own Worker, publishing is no longer a separate step that something else can undo:
+a deploy replaces the live version, and only your account (or the free daily request limit) can take it offline.
+
+### If the admin login ever fails with error 1102
+
+That is the 10 ms CPU limit on the free plan, and the PBKDF2 login is the only route that can reach it. Lower
+`PBKDF2_ITERATIONS` in `worker/auth.ts` (for example to `30_000`; verification reads the count from each stored
+hash, so existing passwords keep working and the floor is 10,000), or move to Workers Paid ($5/month) and raise
+the limit. Nothing else in the app is affected.
+
+---
+
 ## Known limits
 
 - Payment confirmation is manual by design: the buyer submits a TrxID/txid and an admin must check it and press
