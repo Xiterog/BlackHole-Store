@@ -360,3 +360,4 @@ the limit. Nothing else in the app is affected.
   on the order page, and visible in the dashboard's **Emails** tab. Setting a provider key is the only remaining
   step to actually send those messages.
 - Support-ticket replies are kept on the ticket; they are not emailed to the customer automatically.
+# BlackHole-Store
