@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+Disallow: /blackhole
+Disallow: /admin

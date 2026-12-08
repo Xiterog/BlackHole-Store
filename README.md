@@ -1,0 +1,243 @@
+# BlackHole MarketPlace
+
+**Your Digital Gaming Store.**
+
+A complete, production-shaped digital marketplace for Minecraft accounts, Minecraft capes and Discord Nitro — built with React, a Hono API on Cloudflare Workers, D1 (SQLite) and R2, with gateway-verified payments and a signed-cookie admin dashboard.
+
+Palette is locked to three colours: Cream `#EDE2CC`, Ink `#171717`, Burnt Orange `#B95624`.
+
+The supplied logo artwork (`public/images/logo-source.webp`) is converted into a duotone Ink + Burnt Orange
+tile (`logo-mark.png`), favicon and touch icon by `npm run logo`, so the mark keeps its exact shape and depth
+without adding a fourth colour.
+
+---
+
+## Stack
+
+| Layer | Choice |
+| --- | --- |
+| Frontend | React 18 + Vite, hand-written CSS design system, custom History-API router |
+| API | Hono on Cloudflare Workers (`worker/index.ts`) |
+| Database | Cloudflare D1 (`DB` binding), schema + seed created on first boot |
+| Media | Cloudflare R2 (`FILES` binding) for admin image uploads |
+| Payments | Manual bKash Send Money and Litecoin, with admin verification before delivery (gateway code for SSLCommerz/aamarPay remains available but is off by default) |
+| Auth | Admin email + PBKDF2-SHA256 password hash, HMAC-signed HTTP-only session cookie |
+
+No secrets live in the frontend bundle. The browser never decides that a payment succeeded.
+
+---
+
+## Run it locally
+
+```bash
+npm install
+npm run art      # regenerate the on-brand SVG product artwork (already committed)
+npm run logo     # rebuild the logo tiles + favicons from public/images/logo-source.webp
+
+# Product shots live in public/images/art (one per catalogue item). A product with no
+# uploaded image falls back to the artwork for its category (account, cape or Discord).
+npm run build    # build the SPA into dist/
+npm run worker   # wrangler dev on 0.0.0.0:3000, serving dist/ + /api
+```
+
+Open `http://localhost:3000`.
+
+For frontend hot reload, run `npm run dev` (Vite on 5173, proxying `/api` to 3000) alongside `npm run worker`.
+
+Local D1/R2 data is simulated by Miniflare under `.wrangler/state`. Delete that folder to reset the store
+(schema and the seeded catalogue are recreated on the next request).
+
+### First-run admin
+
+Visit `/blackhole`. The dashboard is unlisted — there is no Admin link anywhere on the storefront, and `/admin`
+returns the normal 404 page. While no admin exists, a one-time setup screen asks for an email and a password
+(minimum 10 characters). As soon as the account is created the setup endpoint returns `403` forever — there is
+no second setup window.
+
+On a public deployment that window is locked by design: set `ADMIN_EMAIL` + `ADMIN_PASSWORD` before first boot (the
+account is created automatically), or set `ADMIN_SETUP_TOKEN` and type it into the setup screen. With neither set, a
+request that carries a platform client-IP header is refused, so a stranger cannot claim the store. Local development
+without those headers can still use the form. Setup attempts are rate limited.
+
+---
+
+## Environment variables
+
+Copy `.dev.vars.example` to `.dev.vars` for local `wrangler dev`, or add the same names as project secrets /
+Worker secrets in production. `.dev.vars` is git-ignored.
+
+| Name | Purpose |
+| --- | --- |
+| `APP_ORIGIN` | Public origin used to build gateway callback URLs (recommended in production) |
+| `SESSION_SECRET` | Extra secret for signing admin session cookies (a random one is stored in D1 if omitted) |
+| `SSLCOMMERZ_STORE_ID` / `SSLCOMMERZ_STORE_PASSWORD` | SSLCommerz merchant credentials |
+| `SSLCOMMERZ_SANDBOX` | `true` (default) uses the sandbox host |
+| `AAMARPAY_STORE_ID` / `AAMARPAY_SIGNATURE_KEY` | aamarPay merchant credentials |
+| `AAMARPAY_SANDBOX` | `true` (default) uses the sandbox host |
+| `BKASH_NUMBER` | bKash Send Money number shown at checkout (public receiving detail) |
+| `LTC_ADDRESS` | Your Litecoin wallet address; enables the Litecoin option (public receiving detail) |
+| `LTC_BDT_RATE` | Fixed BDT per LTC; set in `wrangler.toml` so the quote never swings between visits (falls back to CoinGecko with a 5 min cache when empty). Refresh the snapshot when the market moves |
+| `USDT_BDT_RATE` | BDT per USDT for the approximate USDT display price. Display only — checkout always charges BDT |
+| `LTC_CONFIRMATIONS` | On-chain confirmations required, default `1` (~2.5 min) |
+| `LTC_EXPLORER_API` | Explorer API override, default `https://litecoinspace.org/api` |
+| `RESEND_API_KEY` / `RESEND_FROM` | Optional transactional email for order confirmations |
+| `ADMIN_EMAIL` / `ADMIN_PASSWORD` | First-boot admin bootstrap (recommended before publishing) |
+| `ADMIN_SETUP_TOKEN` | Alternative to the bootstrap: the one-time `/blackhole` setup form requires this token |
+| `SUPPORT_EMAIL` | Support address shown by the storefront API (optional) |
+
+Checkout stays enabled in the UI, but the server refuses to start a payment until `BKASH_NUMBER` or
+`LTC_ADDRESS` is set, and shows a precise message instead of faking success.
+
+### Optional merchant-gateway callbacks
+
+Only needed if you later enable SSLCommerz or aamarPay with real merchant credentials. Register these URLs in the
+merchant panel (replace with your deployed origin):
+
+- SSLCommerz IPN: `https://<origin>/api/webhooks/sslcommerz`
+- aamarPay IPN: `https://<origin>/api/webhooks/aamarpay`
+
+How manual verification works:
+
+1. `POST /api/orders` recomputes every price and total from the database — client totals are ignored.
+2. The buyer opens `/pay/manual`, sends the exact total by bKash Send Money or Litecoin, and submits the TrxID or
+   txid to `POST /api/orders/:id/manual`. That only records the claim; it never marks the order paid.
+3. An admin checks the reference against the bKash statement or Litecoin wallet and presses **Mark paid &
+   deliver** in the order drawer. That calls `fulfilOrder`, which is idempotent and releases keys/links.
+4. A transaction reference can only settle one order, and no client-side "I paid" flag is trusted.
+
+### Manual payment flow (bKash + Litecoin)
+
+1. Checkout offers bKash Send Money and Litecoin. The receiving number and wallet address come from
+   `BKASH_NUMBER` / `LTC_ADDRESS` and are shown on `/pay/manual` together with the order total.
+2. For Litecoin, `POST /api/orders/:id/pay` prices the order in LTC (fixed rate or CoinGecko, rounded up to at
+   most one satoshi) so the buyer knows the exact amount to send.
+3. The buyer sends the money and submits the TrxID / txid. The order stays unpaid until a person checks it.
+4. From the dashboard order drawer the admin can release the order, or optionally check an LTC txid against the
+   explorer automatically.
+
+Sending BTC/USDT to the Litecoin address loses the funds (warned on the payment page). Litecoin quotes are reused
+while valid; expired quotes are repriced from the fixed `LTC_BDT_RATE`, so the amount is the same on every visit
+until that rate is deliberately changed.
+
+Products with delivery type **key** take their inventory from unused delivery keys, not from the stock number: a
+product with no keys added shows as sold out and cannot be ordered. Add Nitro gift/promo links under
+`/blackhole` → Products → **Keys** before selling them. Stock is also reserved for unpaid orders from the last 24
+hours, so two buyers cannot both take the last unit; older abandoned orders stop holding it.
+
+### Prices, USDT display and coupon codes
+
+- Product prices are stored in BDT. When `USDT_BDT_RATE` is set, product cards and product pages also show an
+  approximate USDT price (`price / USDT_BDT_RATE`). USDT is display-only — checkout still takes BDT by bKash or
+  Litecoin.
+- Coupon codes are managed at `/blackhole` → **Coupons**. A code can be a percentage or a fixed BDT amount, with
+  an optional minimum subtotal, usage limit and expiry date. Pause, edit or delete codes from the same tab.
+- `POST /api/coupons/validate` previews a discount at checkout. `POST /api/orders` recomputes it from the
+  database, stores `discount` and `coupon_code` on the order, and uses the discounted total for payment. A use is
+  reserved atomically when the order is placed, so two checkouts cannot exceed a usage limit; cancelling or
+  refunding the order gives the use back. An abandoned unpaid order keeps its reserved use until an admin cancels it.
+
+---
+
+## Catalogue (seeded)
+
+| Product | Category | Price |
+| --- | --- | --- |
+| Minecraft Account | Accounts | ৳800 |
+| Copper Cape | Capes | ৳15 |
+| Aurora Cape | Capes | ৳15 |
+| Home Cape | Capes | ৳30 |
+| Builder Cape | Capes | ৳15 |
+| OptiFine Cape | Capes | ৳35 |
+| Menace Cape | Capes | ৳200 |
+| Purple Heart Cape | Capes | ৳1,300 |
+| 1 Month Nitro Gift Link | Discord | ৳800 |
+| 3 Month Nitro Promo | Discord | ৳300 |
+| 3 Month Nitro Promo — Link Only | Discord | ৳100 |
+
+Prices are whole Bangladeshi Taka, stored as integers. The seed only runs once (guarded by a
+`schema_version` marker), so editorial changes in the admin dashboard are safe.
+
+---
+
+## Admin dashboard (`/blackhole`)
+
+- Revenue, paid/pending order counts, 14-day revenue chart, top products, low-stock list
+- Product create/edit/delete, price and stock changes, visibility, featured flag, delivery type
+- Product image upload to R2 (PNG/JPEG/WebP/GIF, max 3 MB) or any external image URL
+- Delivery key/link inventory per product, handed out automatically on verified payment
+- Order search by ID, email or name; fulfilment status updates; refunds (paid orders only) with stock restore
+- Support tickets with replies and statuses
+- Email outbox visibility (queued when no email provider is configured)
+
+Orders are marked **paid** only when an admin confirms the bKash or Litecoin transfer in the order drawer (or
+when a verified gateway event arrives, if a merchant gateway is enabled). The refund action records the event and
+returns stock to inventory; refunds are paid out from the bKash number or Litecoin wallet manually after review.
+
+---
+
+## Security model
+
+- Admin passwords: PBKDF2-SHA256, 120,000 iterations, per-user salt, constant-time comparison.
+- Sessions: HMAC-signed, HTTP-only, `SameSite=Lax`, 12-hour expiry, `Secure` on HTTPS.
+- Login throttling: 8 failed attempts per IP+email per 15 minutes.
+- Manual payment claims: 10 submissions per IP per 10 minutes, counted in `rate_limits` and rejected with `429`.
+- Payments: amount/currency checked against the database order after server-to-server verification; webhook
+  replay protection; no raw card data ever stored; gateway credentials never reach the browser.
+- Digital goods: delivery keys and links are only returned with the order's private access token or the matching
+  checkout email.
+- Uploads: type + size validated; SVG is rejected. R2 objects are served with immutable caching.
+- No password or Microsoft/Discord credential is ever requested by the flow.
+
+---
+
+## Deploying
+
+The Worker expects two bindings:
+
+- `DB` — a D1 database
+- `FILES` — an R2 bucket (for admin uploads)
+- `ASSETS` — provided automatically by Cloudflare assets / Freebuff Sites
+
+Build the frontend (`npm run build`), deploy the Worker with `worker/index.ts` as the entrypoint and `dist/` as
+the static asset directory, then add the secrets above and open `/blackhole` once to create the administrator.
+
+On Freebuff Sites: create/publish the project, provision D1 as `DB` and R2 as `FILES`, then deploy. Reproducible
+build for the deployer:
+
+```bash
+npm run build        # SPA into dist/
+npm run build:worker # bundles worker/index.ts into dist-worker/index.js
+git add -A && git commit -m "build"   # the deployer reads files from the working tree
+```
+
+`deploy.json` at the repository root is the deployment manifest: it points at `dist-worker/index.js`, serves
+`dist/` as static assets, and keeps API routes in the Worker. Set `ADMIN_EMAIL` + `ADMIN_PASSWORD` (or
+`ADMIN_SETUP_TOKEN`) and the payment details before the first publish.
+
+The manifest carries only the entrypoint, compatibility date and assets. It does **not** carry `[vars]` or
+`compatibility_flags` from `wrangler.toml`, so:
+
+- keep the Worker free of Node built-ins — do not add `nodejs_compat`, because its `unenv` polyfills import
+  `node:stream`/`node:net` and Cloudflare rejects the upload at startup;
+- add every public setting from the `[vars]` block (`APP_NAME`, `PAYMENTS_MODE`, `BKASH_NUMBER`, `LTC_ADDRESS`,
+  `LTC_BDT_RATE`, `USDT_BDT_RATE`) as a Sites project secret/environment variable too, or the deployed store
+  shows no payment details and no USDT price;
+- the asset layer answers `/index.html` with a 307 to `/` on the edge but 404s `/` locally, which is why the SPA
+  fallback in `worker/index.ts` tries both documents.
+
+---
+
+## Known limits
+
+- Payment confirmation is manual by design: the buyer submits a TrxID/txid and an admin must check it and press
+  **Mark paid & deliver**. No money movement happens automatically.
+- The optional on-chain Litecoin check depends on a public explorer; if it is down, the admin can still settle the
+  order manually.
+- A real bKash/Litecoin transfer was not exercised here; the claim, dedupe and manual release paths were tested
+  locally.
+- Refunds are recorded and restocked in the dashboard; the actual refund transfer is sent from the bKash number or
+  Litecoin wallet by hand.
+- Order confirmation email requires `RESEND_API_KEY`; otherwise the confirmation is stored in `email_outbox`, shown
+  on the order page, and visible in the dashboard's **Emails** tab. Setting a provider key is the only remaining
+  step to actually send those messages.
+- Support-ticket replies are kept on the ticket; they are not emailed to the customer automatically.

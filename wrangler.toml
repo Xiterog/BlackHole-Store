@@ -1,0 +1,43 @@
+name = "blackhole-marketplace"
+main = "worker/index.ts"
+compatibility_date = "2024-12-01"
+
+[assets]
+directory = "./dist"
+binding = "ASSETS"
+not_found_handling = "none"
+html_handling = "none"
+
+[vars]
+APP_NAME = "BlackHole MarketPlace"
+PAYMENTS_MODE = "manual"
+
+# Manual payment destinations shown at checkout. Both are public information
+# (a receiving number and a wallet address), never secrets.
+BKASH_NUMBER = "01973582013"
+LTC_ADDRESS = "ltc1qqx73xpk4n6pq37y0lzg346cegwn64lsfy0vv3w"
+
+# Fixed BDT per 1 LTC (public information). A fixed rate means every visitor is
+# quoted the same amount and a CoinGecko outage or price spike cannot move it.
+# Refresh this deliberately when the market has moved; the buyer still always
+# sends the exact amount shown on their order.
+LTC_BDT_RATE = "4332"
+
+# Fixed BDT per 1 USDT, used only to show an approximate dollar price next to
+# the BDT price. USDT is not accepted as a payment method; buyers still pay the
+# BDT total by bKash or Litecoin.
+USDT_BDT_RATE = "124"
+
+# Local development database. On Freebuff Sites the DB binding is provisioned
+# with sites_add_storage and attached by the deployer instead. The all-zero id
+# below only ever points at local Miniflare state — replace it only if you are
+# deploying the Worker to your own Cloudflare account with the Wrangler CLI.
+[[d1_databases]]
+binding = "DB"
+database_name = "blackhole-db"
+database_id = "00000000-0000-0000-0000-000000000000"
+
+# Local media bucket for admin image uploads.
+[[r2_buckets]]
+binding = "FILES"
+bucket_name = "blackhole-media"

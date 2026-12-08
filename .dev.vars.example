@@ -1,0 +1,56 @@
+# ---------------------------------------------------------------------------
+# BlackHole MarketPlace — environment variables
+# Never commit real values. Use `wrangler secret put NAME` locally,
+# or Settings -> Project settings -> Secrets / Sites -> Secrets when deployed.
+# ---------------------------------------------------------------------------
+
+# Public origin used for payment callback URLs (recommended in production).
+APP_ORIGIN=https://your-domain.example
+
+# Signs admin session cookies. Generated automatically into the database
+# on first boot if omitted, but set it explicitly in production.
+SESSION_SECRET=
+
+# --- SSLCommerz (bKash / Nagad / cards) ------------------------------------
+SSLCOMMERZ_STORE_ID=
+SSLCOMMERZ_STORE_PASSWORD=
+SSLCOMMERZ_SANDBOX=true
+
+# --- aamarPay (bKash / Nagad / cards) --------------------------------------
+AAMARPAY_STORE_ID=
+AAMARPAY_SIGNATURE_KEY=
+AAMARPAY_SANDBOX=true
+
+# --- Manual payments (bKash Send Money + Litecoin) --------------------------
+# Shown to buyers at checkout. The buyer sends the money, submits the TrxID or
+# txid, and an admin marks the order paid from the dashboard. Both values are
+# public receiving details, not secrets.
+BKASH_NUMBER=01973582013
+LTC_ADDRESS=ltc1qqx73xpk4n6pq37y0lzg346cegwn64lsfy0vv3w
+# BDT per 1 LTC. Set a fixed value so the quote cannot swing between visits;
+# refresh it when the market has moved. If empty, CoinGecko is used with a
+# 5 minute cache (and can fail during an outage).
+LTC_BDT_RATE=4380
+# BDT per 1 USDT for the approximate USDT price shown on products (display only).
+USDT_BDT_RATE=122
+# Confirmations required before delivery (1 = about 2.5 minutes).
+LTC_CONFIRMATIONS=1
+# Optional explorer API override.
+LTC_EXPLORER_API=https://litecoinspace.org/api
+
+# --- Transactional email (optional, order confirmations) -------------------
+RESEND_API_KEY=
+RESEND_FROM=BlackHole MarketPlace <orders@your-domain.example>
+
+# --- Admin access ----------------------------------------------------------
+# Recommended: set both. The admin account is created on first boot, before the
+# site is reachable, so nobody else can claim it.
+ADMIN_EMAIL=
+ADMIN_PASSWORD=
+# Alternative: leave ADMIN_EMAIL/ADMIN_PASSWORD empty, set a long random value
+# here, and enter it once on the /blackhole setup screen. Without either, public
+# setup is refused (local development is still allowed).
+ADMIN_SETUP_TOKEN=
+
+# Support address shown in the storefront (optional).
+SUPPORT_EMAIL=

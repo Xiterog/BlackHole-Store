@@ -1,0 +1,433 @@
+import { useEffect, useState } from 'react'
+import { api, type Order, type SiteConfig } from '../lib/api'
+import { DISCORD_URL } from '../lib/constants'
+import { formatDate, money } from '../lib/format'
+import { getOrderToken } from '../lib/orderStore'
+import { Link, useRouter } from '../lib/router'
+import { useSEO } from '../lib/seo'
+import { EmptyState, Loading } from '../components/States'
+import { ArrowRight, Check, ClockIcon, Discord, Lock, Refresh, Shield } from '../components/Icons'
+
+export function ManualPayPage() {
+  useSEO(
+    'Complete your payment',
+    'Pay your BlackHole MarketPlace order by bKash or Litecoin, then submit the transaction ID for verification.',
+  )
+
+  const { path } = useRouter()
+  const params = new URLSearchParams(path.split('?')[1] ?? '')
+  const orderNumber = params.get('order') ?? ''
+  const token = orderNumber ? getOrderToken(orderNumber) : null
+
+  const [order, setOrder] = useState<Order | null>(null)
+  const [config, setConfig] = useState<SiteConfig | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [quoteError, setQuoteError] = useState<string | null>(null)
+  const [loadingQuote, setLoadingQuote] = useState(false)
+  const [reference, setReference] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; message: string } | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+
+  const load = async () => {
+    if (!orderNumber || !token) {
+      setError('missing-token')
+      return
+    }
+    try {
+      const res = await api.order(orderNumber, token)
+      setOrder(res.order)
+      setReference((current) => current || res.order.paymentRef || '')
+    } catch (err) {
+      setError((err as Error).message)
+    }
+  }
+
+  useEffect(() => {
+    load()
+    api
+      .config()
+      .then(setConfig)
+      .catch(() => setConfig(null))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [orderNumber])
+
+  const requestQuote = async () => {
+    if (!order || !token) return
+    setLoadingQuote(true)
+    setQuoteError(null)
+    try {
+      const res = await api.pay(order.orderNumber, token, 'litecoin')
+      if (res.litecoin) setOrder({ ...order, litecoin: res.litecoin })
+    } catch (err) {
+      setQuoteError((err as Error).message)
+    } finally {
+      setLoadingQuote(false)
+    }
+  }
+
+  useEffect(() => {
+    if (order && order.paymentGateway === 'litecoin' && order.paymentStatus !== 'paid' && !order.litecoin) {
+      requestQuote()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order?.orderNumber, order?.paymentGateway, order?.litecoin])
+
+  const copy = async (value: string, key: string) => {
+    try {
+      await navigator.clipboard.writeText(value)
+      setCopied(key)
+      setTimeout(() => setCopied(null), 1800)
+    } catch {
+      setNotice({ type: 'err', message: 'Copy failed — select the text manually.' })
+    }
+  }
+
+  const submit = async (event: React.FormEvent) => {
+    event.preventDefault()
+    if (!order || !token) return
+    setSubmitting(true)
+    setNotice(null)
+    try {
+      await api.submitManual(order.orderNumber, token, reference.trim())
+      await load()
+      setNotice({
+        type: 'ok',
+        message:
+          'Payment submitted. We check bKash and Litecoin transfers by hand, then release your order — usually within a few hours.',
+      })
+    } catch (err) {
+      setNotice({ type: 'err', message: (err as Error).message })
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  if (error === 'missing-token') {
+    return (
+      <div className="container" style={{ paddingBlock: '3rem 4rem' }}>
+        <EmptyState
+          title="Open the payment page from this device"
+          description="For privacy, the payment page needs the private order link created at checkout. On another device, track the order with your order ID and email."
+          action={
+            <Link to="/track" className="btn btn--accent">
+              Track an order <ArrowRight />
+            </Link>
+          }
+        />
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="container" style={{ paddingBlock: '3rem 4rem' }}>
+        <EmptyState
+          title="Could not load this order"
+          description={error}
+          action={
+            <Link to="/track" className="btn btn--accent">
+              Track an order
+            </Link>
+          }
+        />
+      </div>
+    )
+  }
+
+  if (!order) {
+    return (
+      <div className="container" style={{ paddingBlock: '3rem' }}>
+        <Loading label="Loading your payment details" />
+      </div>
+    )
+  }
+
+  if (order.paymentStatus === 'paid') {
+    return (
+      <div className="container" style={{ paddingBlock: '3rem 4rem' }}>
+        <EmptyState
+          title="This order is already paid"
+          description="We verified the payment and your delivery is on the order page."
+          glyph={<Check />}
+          action={
+            <Link to={`/order/success?order=${encodeURIComponent(order.orderNumber)}`} className="btn btn--accent">
+              Open order <ArrowRight />
+            </Link>
+          }
+        />
+      </div>
+    )
+  }
+
+  const method = order.paymentGateway
+  if (method !== 'bkash' && method !== 'litecoin') {
+    return (
+      <div className="container" style={{ paddingBlock: '3rem 4rem' }}>
+        <EmptyState
+          title="Payment was not started"
+          description="This order has no manual payment method attached. Track the order or contact support and we will help."
+          action={
+            <Link to="/support" className="btn btn--accent">
+              Contact support <ArrowRight />
+            </Link>
+          }
+        />
+      </div>
+    )
+  }
+
+  const isLitecoin = method === 'litecoin'
+  const quote = order.litecoin
+  const bkashNumber = config?.payments.bkashNumber ?? ''
+  const canSubmit = !isLitecoin || Boolean(quote)
+
+  return (
+    <div className="container order-shell">
+      <nav className="breadcrumb" style={{ marginBottom: '1.2rem' }}>
+        <Link to="/">Home</Link>
+        <span className="sep">/</span>
+        <Link to="/cart">Cart</Link>
+        <span className="sep">/</span>
+        <span>Payment</span>
+      </nav>
+
+      <div className="page-head" style={{ borderBottom: 0, paddingTop: 0 }}>
+        <p className="eyebrow">
+          <span className="eyebrow__index">{isLitecoin ? 'On-chain' : 'Send Money'}</span>
+          {isLitecoin ? ' Litecoin (LTC)' : ' bKash'}
+        </p>
+        <h1>Complete your payment.</h1>
+        <p>
+          Order <b className="mono">{order.orderNumber}</b> · Pay <b>{money(order.total)}</b>
+          {isLitecoin && quote ? (
+            <>
+              {' '}
+              · {quote.amount} LTC
+            </>
+          ) : null}
+          . Send the exact amount, then submit the transaction ID below. Nothing is released until a person checks
+          the transfer.
+        </p>
+      </div>
+
+      <div className="order-grid">
+        <div>
+          <div className="order-block">
+            <h2>Payment details</h2>
+
+            {isLitecoin ? (
+              quote ? (
+                <>
+                  <div className="crypto-line">
+                    <span>Amount</span>
+                    <div className="crypto-value">
+                      <strong>{quote.amount} LTC</strong>
+                      <button className="mini-btn" onClick={() => copy(quote.amount, 'amount')}>
+                        {copied === 'amount' ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="crypto-line crypto-line--column">
+                    <span>Send to this Litecoin address</span>
+                    <div className="crypto-address">{quote.address}</div>
+                    <div className="row">
+                      <button className="mini-btn" onClick={() => copy(quote.address, 'address')}>
+                        {copied === 'address' ? 'Address copied' : 'Copy address'}
+                      </button>
+                      <a className="mini-btn" href={`litecoin:${quote.address}?amount=${quote.amount}`}>
+                        Open in wallet
+                      </a>
+                    </div>
+                  </div>
+
+                  <div className="crypto-line">
+                    <span>Rate used</span>
+                    <b className="mono">1 LTC = {money(quote.rate)}</b>
+                  </div>
+                  <div className="crypto-line">
+                    <span>Quote valid until</span>
+                    <b>{formatDate(quote.expiresAt, true)}</b>
+                  </div>
+
+                  <div className="alert alert--info mt-2">
+                    <Lock />
+                    <span>
+                      Send <b>Litecoin (LTC) only</b> — not BTC, not USDT and not BEP-20. Sending another asset to
+                      this address will lose the funds.
+                    </span>
+                  </div>
+                </>
+              ) : (
+                <div className="alert alert--info">
+                  <ClockIcon />
+                  <div>
+                    <strong style={{ display: 'block', marginBottom: '0.25rem' }}>
+                      {loadingQuote ? 'Getting the current Litecoin amount…' : 'Litecoin amount unavailable'}
+                    </strong>
+                    {quoteError ?? 'We price the order in LTC when this page opens.'}
+                    {!loadingQuote && (
+                      <div className="row mt-1">
+                        <button className="btn btn--accent btn--sm" onClick={requestQuote} disabled={loadingQuote}>
+                          Retry <Refresh />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )
+            ) : (
+              <>
+                <div className="crypto-line crypto-line--column">
+                  <span>bKash number (Send Money)</span>
+                  <div className="crypto-address">{bkashNumber || 'Not configured'}</div>
+                  <div className="row">
+                    <button className="mini-btn" onClick={() => copy(bkashNumber, 'bkash')} disabled={!bkashNumber}>
+                      {copied === 'bkash' ? 'Number copied' : 'Copy number'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="crypto-line">
+                  <span>Amount to send</span>
+                  <b>{money(order.total)}</b>
+                </div>
+                <div className="crypto-line">
+                  <span>Reference</span>
+                  <div className="crypto-value">
+                    <b className="mono">{order.orderNumber}</b>
+                    <button className="mini-btn" onClick={() => copy(order.orderNumber, 'ref')}>
+                      {copied === 'ref' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+
+                <ol className="small" style={{ marginTop: '1rem', paddingLeft: '1.1rem', lineHeight: 1.7 }}>
+                  <li>Open bKash and choose <b>Send Money</b> (not Payment or Cash Out).</li>
+                  <li>
+                    Enter <b>{bkashNumber || 'our number'}</b> and send exactly <b>{money(order.total)}</b>.
+                  </li>
+                  <li>
+                    Put <b className="mono">{order.orderNumber}</b> in the reference, so we can match the transfer.
+                  </li>
+                  <li>Copy the TrxID from the bKash confirmation SMS and submit it below.</li>
+                </ol>
+
+                <div className="alert alert--info mt-2">
+                  <Lock />
+                  <span>
+                    Send Money only — a Payment or Cash Out transfer may not reach us. Double-check the number before
+                    confirming.
+                  </span>
+                </div>
+              </>
+            )}
+          </div>
+
+          <div className="order-block">
+            <h2>Submit your transaction ID</h2>
+            <p className="small" style={{ marginBottom: '0.8rem' }}>
+              {isLitecoin
+                ? 'Paste the transaction ID (txid) from your wallet so we can match the transfer to this order.'
+                : 'Paste the TrxID from your bKash confirmation so we can match the transfer to this order.'}
+            </p>
+
+            {order.paymentRef && (
+              <div className="alert alert--success mb-2">
+                <Check />
+                <span>
+                  We already have your reference <b className="mono">{order.paymentRef}</b>. It is awaiting
+                  verification. If you typed it wrong, submit the correct one below.
+                </span>
+              </div>
+            )}
+
+            <form onSubmit={submit} className="stack stack-1">
+              <div className="field">
+                <label htmlFor="manual-ref">{isLitecoin ? 'Litecoin transaction ID' : 'bKash TrxID'}</label>
+                <input
+                  id="manual-ref"
+                  className="input mono"
+                  value={reference}
+                  onChange={(e) => setReference(e.target.value.trim())}
+                  placeholder={isLitecoin ? '64-character transaction hash' : 'e.g. 8N7A2BC3D4'}
+                  autoComplete="off"
+                  spellCheck={false}
+                  required
+                />
+                <p className="form-hint">
+                  {isLitecoin
+                    ? 'Find it in your wallet under the transaction details.'
+                    : 'It is in the confirmation SMS from bKash, labelled TrxID.'}
+                </p>
+              </div>
+
+              {notice && (
+                <div className={`alert ${notice.type === 'err' ? 'alert--error' : 'alert--success'}`} role="status">
+                  <Shield />
+                  <span>{notice.message}</span>
+                </div>
+              )}
+
+              <button
+                className="btn btn--accent"
+                type="submit"
+                disabled={submitting || reference.trim().length < 6 || !canSubmit}
+              >
+                {submitting ? 'Submitting…' : 'Submit for verification'} {!submitting && <ArrowRight />}
+              </button>
+            </form>
+
+            <p className="small mt-2">
+              A person checks every transfer against our bKash statement or Litecoin wallet. Once it matches, your
+              order is marked paid and delivery is released.
+            </p>
+          </div>
+        </div>
+
+        <aside>
+          <div className="order-block">
+            <h2>Order summary</h2>
+            {order.items.map((item) => (
+              <div className="order-line" key={item.id} style={{ gridTemplateColumns: '1fr auto' }}>
+                <div>
+                  <b>{item.name}</b>
+                  <small>Qty {item.qty}</small>
+                </div>
+                <span>{money(item.lineTotal)}</span>
+              </div>
+            ))}
+            <div className="summary__row summary__row--total">
+              <span>Total</span>
+              <span>{money(order.total)}</span>
+            </div>
+            <div className="summary__row">
+              <span>Method</span>
+              <span>{isLitecoin ? 'Litecoin (LTC)' : 'bKash Send Money'}</span>
+            </div>
+            <div className="secure-strip mt-2">
+              <Shield /> Checked by a person, not the browser
+            </div>
+          </div>
+
+          <div className="order-block">
+            <h2>Need help?</h2>
+            <p className="small">
+              If you sent the wrong amount or forgot the reference, keep your TrxID or txid and open a support ticket.
+              We reconcile it against the wallet by hand.
+            </p>
+            <div className="row mt-2">
+              <Link to="/support" className="btn btn--outline btn--sm">
+                Support
+              </Link>
+              <a href={DISCORD_URL} target="_blank" rel="noopener noreferrer" className="btn btn--outline btn--sm">
+                <Discord style={{ width: 14, height: 14 }} /> Discord
+              </a>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  )
+}

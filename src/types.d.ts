@@ -1,0 +1,67 @@
+// Minimal Cloudflare bindings used by the Worker (kept local so the frontend
+// and worker can share one TypeScript project without DOM/Worker lib clashes).
+
+interface D1Meta {
+  duration?: number
+  changes?: number
+  last_row_id?: number
+}
+
+interface D1Result<T = Record<string, unknown>> {
+  results: T[]
+  success: boolean
+  meta: D1Meta
+}
+
+interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement
+  first<T = Record<string, unknown>>(column?: string): Promise<T | null>
+  all<T = Record<string, unknown>>(): Promise<D1Result<T>>
+  run(): Promise<D1Result>
+}
+
+interface D1Database {
+  prepare(query: string): D1PreparedStatement
+  batch<T = Record<string, unknown>>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>
+  exec(query: string): Promise<{ count: number }>
+}
+
+interface R2ObjectBody {
+  body: ReadableStream
+  httpEtag: string
+  writeHttpMetadata(headers: Headers): void
+}
+
+interface R2Bucket {
+  put(key: string, value: ArrayBuffer | ReadableStream | string, options?: Record<string, unknown>): Promise<unknown>
+  get(key: string): Promise<R2ObjectBody | null>
+  delete(key: string): Promise<void>
+}
+
+interface Env {
+  DB: D1Database
+  FILES?: R2Bucket
+  ASSETS?: { fetch(request: Request): Promise<Response> }
+  APP_NAME?: string
+  APP_ORIGIN?: string
+  SESSION_SECRET?: string
+  PAYMENTS_MODE?: string
+  SSLCOMMERZ_STORE_ID?: string
+  SSLCOMMERZ_STORE_PASSWORD?: string
+  SSLCOMMERZ_SANDBOX?: string
+  AAMARPAY_STORE_ID?: string
+  AAMARPAY_SIGNATURE_KEY?: string
+  AAMARPAY_SANDBOX?: string
+  RESEND_API_KEY?: string
+  RESEND_FROM?: string
+  LTC_ADDRESS?: string
+  LTC_BDT_RATE?: string
+  USDT_BDT_RATE?: string
+  LTC_CONFIRMATIONS?: string
+  LTC_EXPLORER_API?: string
+  BKASH_NUMBER?: string
+  SUPPORT_EMAIL?: string
+  ADMIN_EMAIL?: string
+  ADMIN_PASSWORD?: string
+  ADMIN_SETUP_TOKEN?: string
+}
