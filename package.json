@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && npm run build:api",
+    "build:api": "esbuild server/handler.ts --bundle --platform=node --format=esm --target=node20 --outfile=api/index.mjs",
     "build:worker": "wrangler deploy --dry-run --outdir dist-worker",
     "typecheck": "tsc --noEmit",
     "worker": "wrangler dev --ip 0.0.0.0 --port 3000",
@@ -23,6 +24,7 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@vitejs/plugin-react": "^4.3.4",
+    "esbuild": "^0.21.5",
     "typescript": "^5.7.2",
     "vite": "^5.4.11",
     "wrangler": "^3.99.0"

@@ -1,5 +1,8 @@
 // Vercel Function: single Hono entry behind a Turso-backed `Env` shim.
 //
+// Bundled by esbuild into api/index.mjs (see `build:api` in package.json), so
+// the deployed function is one self-contained file with no relative imports.
+//
 // - /api/* calls land here and route through worker/index.ts unchanged.
 // - The SPA (Vite output in dist/) is served by Vercel static hosting with a
 //   catch-all rewrite in vercel.json, so this function never sees non-API
