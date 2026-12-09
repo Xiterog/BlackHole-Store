@@ -1,0 +1,31 @@
+name: Build API bundle
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bundle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Bundle the API function
+        run: npm run build:api
+
+      - name: Commit api/index.mjs
+        run: |
+          git config user.name "BlackHole MarketPlace"
+          git config user.email "noreply@blackhole.org"
+          git add -f api/index.mjs
+          git diff --cached --quiet && echo "No change" || git commit -m "Build api/index.mjs"
+          git push
