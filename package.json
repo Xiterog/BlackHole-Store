@@ -1,1 +1,36 @@
-package.json
+{
+  "name": "blackhole-marketplace",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "build:worker": "wrangler deploy --dry-run --outdir dist-worker",
+    "typecheck": "tsc --noEmit",
+    "worker": "wrangler dev --ip 0.0.0.0 --port 3000",
+    "preview": "npm run build && wrangler dev --ip 0.0.0.0 --port 3000",
+    "art": "node scripts/generate-art.mjs",
+    "logo": "node scripts/generate-logo.mjs"
+  },
+  "dependencies": {
+    "@tursodatabase/serverless": "^1.4.1",
+    "hono": "^4.6.14",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.2",
+    "vite": "^5.4.11",
+    "wrangler": "^3.99.0"
+  },
+  "allowScripts": {
+    "esbuild@0.21.5": true,
+    "esbuild@0.17.19": true,
+    "workerd@1.20250718.0": true,
+    "sharp@0.33.5": true
+  }
+}
