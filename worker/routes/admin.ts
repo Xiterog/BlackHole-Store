@@ -419,7 +419,9 @@ adminRoutes.get('/inventory', async (c) => {
       .prepare(
         `SELECT p.id, p.name, p.slug, p.category, p.price, p.stock, p.active, p.delivery,
            (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0) AS available_items,
-           (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 1) AS sold_items
+           (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id) AS key_count,
+           (SELECT COALESCE(SUM(oi.qty), 0) FROM order_items oi JOIN orders o ON o.id = oi.order_id
+             WHERE oi.product_id = p.id AND o.payment_status = 'paid') AS sold_items
          FROM products p ORDER BY p.sort_order ASC, p.name ASC`,
       )
       .all<Record<string, unknown>>(),
@@ -427,8 +429,12 @@ adminRoutes.get('/inventory', async (c) => {
       .prepare(
         `SELECT
            (SELECT COUNT(*) FROM products) AS products,
-           (SELECT COUNT(*) FROM product_keys WHERE used = 0) AS available,
-           (SELECT COUNT(*) FROM product_keys WHERE used = 1) AS sold`,
+           (SELECT COALESCE(SUM(CASE
+             WHEN EXISTS (SELECT 1 FROM product_keys k WHERE k.product_id = p.id)
+               THEN (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0)
+             ELSE p.stock END), 0) FROM products p) AS available,
+           (SELECT COALESCE(SUM(oi.qty), 0) FROM order_items oi JOIN orders o ON o.id = oi.order_id
+             WHERE o.payment_status = 'paid') AS sold`,
       )
       .first<{ products: number; available: number; sold: number }>(),
     db
@@ -444,14 +450,16 @@ adminRoutes.get('/inventory', async (c) => {
   ])
 
   const list = (products.results ?? []).map((row) => {
-    const available = Number(row.available_items ?? 0)
+    // A product with stock items sells those items; older products keep using
+    // the numeric stock counter they were created with.
+    const managed = Number(row.key_count ?? 0) > 0
+    const available = managed ? Number(row.available_items ?? 0) : Number(row.stock ?? 0)
     const sold = Number(row.sold_items ?? 0)
-    const stock = available + sold > 0 ? available : Number(row.stock ?? 0)
     return {
       ...row,
       available,
       sold,
-      stock,
+      stock: available,
       active: Number(row.active) === 1,
       low: stock > 0 && stock <= 3,
       outOfStock: stock <= 0,
@@ -461,8 +469,8 @@ adminRoutes.get('/inventory', async (c) => {
   return c.json({
     summary: {
       products: totals?.products ?? list.length,
-      available: totals?.available ?? 0,
-      sold: totals?.sold ?? 0,
+      available: totals?.available ?? list.reduce((sum, item) => sum + item.available, 0),
+      sold: totals?.sold ?? list.reduce((sum, item) => sum + item.sold, 0),
       lowStock: list.filter((p) => p.low).length,
       outOfStock: list.filter((p) => p.outOfStock).length,
     },
