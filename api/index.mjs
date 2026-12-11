@@ -2622,6 +2622,7 @@ async function ensureColumns(env) {
   const info = await env.DB.prepare("PRAGMA table_info(orders)").all();
   const existing = new Set((info.results ?? []).map((row) => row.name));
   const wanted = [
+    ["user_id", "TEXT"],
     ["crypto_amount", "TEXT"],
     ["crypto_rate", "TEXT"],
     ["crypto_address", "TEXT"],
@@ -2631,6 +2632,11 @@ async function ensureColumns(env) {
   ];
   for (const [name2, type] of wanted) {
     if (!existing.has(name2)) await env.DB.exec(`ALTER TABLE orders ADD COLUMN ${name2} ${type}`);
+  }
+  const stockInfo = await env.DB.prepare("PRAGMA table_info(product_keys)").all();
+  const stockCols = new Set((stockInfo.results ?? []).map((row) => row.name));
+  if (!stockCols.has("used_at")) {
+    await env.DB.exec("ALTER TABLE product_keys ADD COLUMN used_at TEXT");
   }
 }
 async function seedCategories(db) {
@@ -2737,6 +2743,14 @@ var init_schema = __esm({
      email TEXT NOT NULL UNIQUE,
      password_hash TEXT NOT NULL,
      created_at TEXT NOT NULL
+   )`,
+      `CREATE TABLE IF NOT EXISTS users (
+     id TEXT PRIMARY KEY,
+     name TEXT NOT NULL,
+     email TEXT NOT NULL UNIQUE,
+     password_hash TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
    )`,
       `CREATE TABLE IF NOT EXISTS products (
      id TEXT PRIMARY KEY,
@@ -2885,6 +2899,8 @@ var init_schema = __esm({
       `CREATE INDEX IF NOT EXISTS idx_products_category ON products(category, active)`,
       `CREATE INDEX IF NOT EXISTS idx_orders_number ON orders(order_number)`,
       `CREATE INDEX IF NOT EXISTS idx_orders_email ON orders(customer_email)`,
+      `CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
       `CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id)`,
       `CREATE INDEX IF NOT EXISTS idx_keys_product ON product_keys(product_id, used)`,
       `CREATE INDEX IF NOT EXISTS idx_support_status ON support_tickets(status, created_at)`,
@@ -2949,6 +2965,11 @@ function publicOrder(order2, items, revealDelivery) {
 function confirmationTemplate(order2, items, origin) {
   const lines = items.map((i) => `  \u2022 ${i.name} \xD7 ${i.qty} \u2014 \u09F3${i.line_total.toLocaleString("en-US")}`);
   const paid = order2.payment_status === "paid";
+  const deliveries = paid ? items.filter((i) => i.delivered_item).flatMap((i) => [
+    "",
+    `YOUR DELIVERY \u2014 ${i.name}`,
+    ...String(i.delivered_item).split("\n").map((line, index) => `  ${i.qty > 1 ? `${index + 1}. ` : ""}${line}`)
+  ]) : [];
   return [
     `Hello ${order2.customer_name},`,
     "",
@@ -2959,10 +2980,13 @@ function confirmationTemplate(order2, items, origin) {
     "",
     `Total: \u09F3${order2.total.toLocaleString("en-US")} (BDT)`,
     `Status: ${order2.status.replace(/_/g, " ")}`,
+    ...deliveries,
     "",
+    paid ? "Your purchases stay available in your account dashboard." : "",
     `Track your order: ${origin}/track?order=${encodeURIComponent(order2.order_number)}&email=${encodeURIComponent(
       order2.customer_email
     )}`,
+    `Your account: ${origin}/account`,
     "",
     "We never ask for your Microsoft or Discord password. If anyone does, it is not us.",
     "",
@@ -3043,30 +3067,29 @@ async function fulfilOrder(env, orderNumber2, input) {
   const items = await findOrderItems(env, order2.id);
   const delivered = /* @__PURE__ */ new Map();
   let needsManual = false;
-  const stockStatements = [];
   for (const item of items) {
-    if (item.delivery === "key") {
-      const keys = await env.DB.prepare(
-        "SELECT id, secret FROM product_keys WHERE product_id = ? AND used = 0 ORDER BY rowid LIMIT ?"
-      ).bind(item.product_id, item.qty).all();
-      const assigned = keys.results ?? [];
-      if (assigned.length) {
-        delivered.set(
-          item.id,
-          assigned.map((k) => k.secret)
-        );
-        for (const key of assigned) {
-          stockStatements.push(
-            env.DB.prepare("UPDATE product_keys SET used = 1, order_id = ? WHERE id = ?").bind(order2.id, key.id)
-          );
-        }
+    const pool = await env.DB.prepare(
+      "SELECT id FROM product_keys WHERE product_id = ? AND used = 0 ORDER BY rowid LIMIT ?"
+    ).bind(item.product_id, item.qty + 10).all();
+    const codes = [];
+    for (const candidate of pool.results ?? []) {
+      if (codes.length >= item.qty) break;
+      const claimStamp2 = nowIso();
+      const claim2 = await env.DB.prepare(
+        "UPDATE product_keys SET used = 1, order_id = ?, used_at = ? WHERE id = ? AND used = 0"
+      ).bind(order2.id, claimStamp2, candidate.id).run();
+      if (!claim2.meta?.changes) continue;
+      const row = await env.DB.prepare("SELECT secret FROM product_keys WHERE id = ?").bind(candidate.id).first();
+      if (row?.secret) {
+        codes.push(row.secret);
+      } else {
+        await env.DB.prepare("UPDATE product_keys SET used = 0, order_id = NULL, used_at = NULL WHERE id = ?").bind(candidate.id).run();
       }
-      if (assigned.length < item.qty) needsManual = true;
-    } else {
-      needsManual = true;
     }
+    if (codes.length) delivered.set(item.id, codes);
+    if (codes.length < item.qty) needsManual = true;
   }
-  const statements = [...stockStatements];
+  const statements = [];
   for (const item of items) {
     const codes = delivered.get(item.id);
     if (codes && codes.length) {
@@ -3078,11 +3101,14 @@ async function fulfilOrder(env, orderNumber2, input) {
       statements.push(env.DB.prepare("UPDATE order_items SET delivered_item = ? WHERE id = ?").bind(note, item.id));
     }
     statements.push(
-      env.DB.prepare("UPDATE products SET stock = MAX(stock - ?, 0), updated_at = ? WHERE id = ?").bind(
-        item.qty,
-        nowIso(),
-        item.product_id
-      )
+      env.DB.prepare(
+        `UPDATE products SET stock = CASE
+           WHEN EXISTS (SELECT 1 FROM product_keys WHERE product_id = products.id)
+             THEN (SELECT COUNT(*) FROM product_keys WHERE product_id = products.id AND used = 0)
+           ELSE MAX(stock - ?, 0) END,
+           updated_at = ?
+         WHERE id = ?`
+      ).bind(item.qty, nowIso(), item.product_id)
     );
   }
   const stamp = nowIso();
@@ -3490,6 +3516,34 @@ function sameSecret(expected, given) {
   for (let i = 0; i < expected.length; i++) diff |= expected.charCodeAt(i) ^ given.charCodeAt(i);
   return diff === 0;
 }
+async function addStockItems(env, productId, raw2) {
+  const list = Array.isArray(raw2) ? raw2 : String(raw2 ?? "").split("\n");
+  const items = list.map((item) => cleanText(item, 2e3)).map((item) => item.trim()).filter(Boolean).slice(0, 500);
+  if (!items.length) return 0;
+  const stamp = nowIso();
+  await env.DB.batch(
+    items.map(
+      (secret) => env.DB.prepare("INSERT INTO product_keys (id, product_id, secret, used, created_at) VALUES (?, ?, ?, 0, ?)").bind(
+        randomId(),
+        productId,
+        secret,
+        stamp
+      )
+    )
+  );
+  await syncProductStock(env, productId);
+  return items.length;
+}
+async function syncProductStock(env, productId) {
+  await env.DB.prepare(
+    `UPDATE products SET stock = CASE
+       WHEN EXISTS (SELECT 1 FROM product_keys WHERE product_id = products.id)
+         THEN (SELECT COUNT(*) FROM product_keys WHERE product_id = products.id AND used = 0)
+       ELSE stock END,
+       updated_at = ?
+     WHERE id = ?`
+  ).bind(nowIso(), productId).run();
+}
 var adminRoutes, CATEGORIES, DELIVERY_TYPES, ORDER_STATUSES, CATEGORY_SLUG_RE, COUPON_KINDS;
 var init_admin = __esm({
   "worker/routes/admin.ts"() {
@@ -3610,12 +3664,19 @@ var init_admin = __esm({
       });
     });
     adminRoutes.get("/products", async (c) => {
-      const rows = await c.env.DB.prepare("SELECT * FROM products ORDER BY sort_order ASC, created_at ASC").all();
+      const rows = await c.env.DB.prepare(
+        `SELECT p.*,
+       (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0) AS available_items,
+       (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 1) AS sold_items
+     FROM products p ORDER BY p.sort_order ASC, p.created_at ASC`
+      ).all();
       const products = (rows.results ?? []).map((row) => ({
         ...row,
         features: safeJsonParse(String(row.features ?? "[]"), []),
         active: Number(row.active) === 1,
-        featured: Number(row.featured) === 1
+        featured: Number(row.featured) === 1,
+        available_items: Number(row.available_items ?? 0),
+        sold_items: Number(row.sold_items ?? 0)
       }));
       return c.json({ products });
     });
@@ -3747,6 +3808,7 @@ var init_admin = __esm({
         ).bind(randomId(), id, secret, stamp)
       );
       await c.env.DB.batch(statements);
+      await syncProductStock(c.env, id);
       return c.json({ ok: true, added: keys.length });
     });
     adminRoutes.get("/products/:id/keys", async (c) => {
@@ -3756,6 +3818,122 @@ var init_admin = __esm({
       ).bind(id).first();
       const used = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM product_keys WHERE product_id = ? AND used = 1").bind(id).first();
       return c.json({ available: available?.n ?? 0, used: used?.n ?? 0 });
+    });
+    adminRoutes.get("/inventory", async (c) => {
+      const db = c.env.DB;
+      const [products, totals, recent] = await Promise.all([
+        db.prepare(
+          `SELECT p.id, p.name, p.slug, p.category, p.price, p.stock, p.active, p.delivery,
+           (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0) AS available_items,
+           (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 1) AS sold_items
+         FROM products p ORDER BY p.sort_order ASC, p.name ASC`
+        ).all(),
+        db.prepare(
+          `SELECT
+           (SELECT COUNT(*) FROM products) AS products,
+           (SELECT COUNT(*) FROM product_keys WHERE used = 0) AS available,
+           (SELECT COUNT(*) FROM product_keys WHERE used = 1) AS sold`
+        ).first(),
+        db.prepare(
+          `SELECT k.id AS item_id, k.secret, k.used, k.used_at, k.created_at, p.name AS product_name,
+           o.order_number, o.customer_email, o.paid_at
+         FROM product_keys k
+         JOIN products p ON p.id = k.product_id
+         LEFT JOIN orders o ON o.id = k.order_id
+         ORDER BY k.used DESC, COALESCE(k.used_at, k.created_at) DESC LIMIT 20`
+        ).all()
+      ]);
+      const list = (products.results ?? []).map((row) => {
+        const available = Number(row.available_items ?? 0);
+        const sold = Number(row.sold_items ?? 0);
+        const stock = available + sold > 0 ? available : Number(row.stock ?? 0);
+        return {
+          ...row,
+          available,
+          sold,
+          stock,
+          active: Number(row.active) === 1,
+          low: stock > 0 && stock <= 3,
+          outOfStock: stock <= 0
+        };
+      });
+      return c.json({
+        summary: {
+          products: totals?.products ?? list.length,
+          available: totals?.available ?? 0,
+          sold: totals?.sold ?? 0,
+          lowStock: list.filter((p) => p.low).length,
+          outOfStock: list.filter((p) => p.outOfStock).length
+        },
+        products: list,
+        recent: recent.results ?? []
+      });
+    });
+    adminRoutes.get("/products/:id/stock", async (c) => {
+      const id = c.req.param("id");
+      const product = await c.env.DB.prepare("SELECT id, name, stock FROM products WHERE id = ?").bind(id).first();
+      if (!product) return c.json({ error: "Product not found." }, 404);
+      const rows = await c.env.DB.prepare(
+        `SELECT k.id, k.secret, k.used, k.used_at, k.created_at, o.order_number, o.customer_email
+     FROM product_keys k LEFT JOIN orders o ON o.id = k.order_id
+     WHERE k.product_id = ? ORDER BY k.used ASC, k.rowid DESC`
+      ).bind(id).all();
+      const items = rows.results ?? [];
+      return c.json({
+        product,
+        available: items.filter((item) => Number(item.used) === 0).length,
+        sold: items.filter((item) => Number(item.used) === 1).length,
+        items
+      });
+    });
+    adminRoutes.post("/products/:id/stock", async (c) => {
+      const id = c.req.param("id");
+      const product = await c.env.DB.prepare("SELECT id FROM products WHERE id = ?").bind(id).first();
+      if (!product) return c.json({ error: "Product not found." }, 404);
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const quantity = Math.min(500, Math.max(0, toInt(body.quantity, 0)));
+      const raw2 = body.items ?? body.keys;
+      let added = await addStockItems(c.env, id, raw2);
+      if (!added && quantity > 0) {
+        const placeholders = Array.from({ length: quantity }, (_, i) => `${i + 1}`);
+        added = await addStockItems(c.env, id, placeholders);
+      }
+      if (!added) return c.json({ error: "Paste at least one stock item, or choose a quantity." }, 400);
+      return c.json({ ok: true, added });
+    });
+    adminRoutes.patch("/stock/:itemId", async (c) => {
+      const itemId = c.req.param("itemId");
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const secret = cleanText(body.secret, 2e3).trim();
+      if (!secret) return c.json({ error: "Stock details cannot be empty." }, 400);
+      const item = await c.env.DB.prepare("SELECT id, product_id, used FROM product_keys WHERE id = ?").bind(itemId).first();
+      if (!item) return c.json({ error: "Stock item not found." }, 404);
+      if (Number(item.used) === 1) {
+        return c.json({ error: "A sold item cannot be edited. Add a new item instead." }, 409);
+      }
+      await c.env.DB.prepare("UPDATE product_keys SET secret = ? WHERE id = ?").bind(secret, itemId).run();
+      return c.json({ ok: true });
+    });
+    adminRoutes.delete("/stock/:itemId", async (c) => {
+      const itemId = c.req.param("itemId");
+      const item = await c.env.DB.prepare("SELECT id, product_id, used FROM product_keys WHERE id = ?").bind(itemId).first();
+      if (!item) return c.json({ error: "Stock item not found." }, 404);
+      if (Number(item.used) === 1) {
+        return c.json({ error: "A sold item cannot be removed. It belongs to a customer order." }, 409);
+      }
+      await c.env.DB.prepare("DELETE FROM product_keys WHERE id = ? AND used = 0").bind(itemId).run();
+      await syncProductStock(c.env, item.product_id);
+      return c.json({ ok: true });
     });
     CATEGORY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,49}$/;
     adminRoutes.get("/categories", async (c) => {
@@ -4153,6 +4331,93 @@ var init_admin = __esm({
   }
 });
 
+// worker/user-auth.ts
+var user_auth_exports = {};
+__export(user_auth_exports, {
+  clearUserSession: () => clearUserSession,
+  createUser: () => createUser,
+  createUserSession: () => createUserSession,
+  currentUser: () => currentUser,
+  findUserByEmail: () => findUserByEmail,
+  publicUser: () => publicUser,
+  requireUser: () => requireUser
+});
+async function sessionKey2(env) {
+  const secret = env.SESSION_SECRET || await getSetting(env, "session_secret") || "blackhole-fallback";
+  return crypto.subtle.importKey("raw", new TextEncoder().encode(`${secret}:customer`), { name: "HMAC", hash: "SHA-256" }, false, [
+    "sign",
+    "verify"
+  ]);
+}
+async function sign2(env, value) {
+  const key = await sessionKey2(env);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(value));
+  return b64url(sig);
+}
+async function createUserSession(c, userId) {
+  const expires = Date.now() + SESSION_TTL_MS2;
+  const payload = `${userId}.${expires}`;
+  const token = `${payload}.${await sign2(c.env, payload)}`;
+  const secure = new URL(c.req.url).protocol === "https:";
+  setCookie(c, COOKIE2, token, {
+    httpOnly: true,
+    sameSite: "Lax",
+    secure,
+    path: "/",
+    maxAge: SESSION_TTL_MS2 / 1e3
+  });
+}
+function clearUserSession(c) {
+  deleteCookie(c, COOKIE2, { path: "/" });
+}
+async function currentUser(c) {
+  const token = getCookie(c, COOKIE2);
+  if (!token) return null;
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+  const [userId, expires, sig] = parts;
+  if (!userId || !expires || Number(expires) < Date.now()) return null;
+  const expected = await sign2(c.env, `${userId}.${expires}`);
+  if (expected !== sig) return null;
+  const user = await c.env.DB.prepare(
+    "SELECT id, name, email, password_hash, created_at, updated_at FROM users WHERE id = ?"
+  ).bind(userId).first();
+  return user ?? null;
+}
+async function requireUser(c, next) {
+  const user = await currentUser(c);
+  if (!user) return c.json({ error: "Please sign in first." }, 401);
+  c.set("user", user);
+  await next();
+}
+async function createUser(env, name2, email, password) {
+  const { hashPassword: hashPassword2 } = await Promise.resolve().then(() => (init_auth(), auth_exports));
+  const id = randomId();
+  const stamp = nowIso();
+  const hash = await hashPassword2(password);
+  await env.DB.prepare(
+    "INSERT INTO users (id, name, email, password_hash, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)"
+  ).bind(id, name2, email, hash, stamp, stamp).run();
+  return { id, name: name2, email, password_hash: hash, created_at: stamp, updated_at: stamp };
+}
+async function findUserByEmail(env, email) {
+  return env.DB.prepare("SELECT * FROM users WHERE email = ?").bind(email).first();
+}
+function publicUser(user) {
+  return { id: user.id, name: user.name, email: user.email, createdAt: user.created_at };
+}
+var COOKIE2, SESSION_TTL_MS2;
+var init_user_auth = __esm({
+  "worker/user-auth.ts"() {
+    "use strict";
+    init_cookie2();
+    init_schema();
+    init_util();
+    COOKIE2 = "bh_user";
+    SESSION_TTL_MS2 = 1e3 * 60 * 60 * 24 * 30;
+  }
+});
+
 // worker/routes/public.ts
 function productImage(image, category) {
   const trimmed = (image ?? "").trim();
@@ -4212,12 +4477,26 @@ async function reservedStock(env, ids) {
   for (const row of rows.results ?? []) map.set(row.id, row.n);
   return map;
 }
+async function managedProducts(env, ids) {
+  const set = /* @__PURE__ */ new Set();
+  if (!ids.length) return set;
+  const placeholders = ids.map(() => "?").join(",");
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT product_id AS id FROM product_keys WHERE product_id IN (${placeholders})`
+  ).bind(...ids).all();
+  for (const row of rows.results ?? []) set.add(row.id);
+  return set;
+}
 async function stockContext(env, ids) {
-  const [keys, reserved] = await Promise.all([keyAvailability(env, ids), reservedStock(env, ids)]);
-  return { keys, reserved };
+  const [keys, managed, reserved] = await Promise.all([
+    keyAvailability(env, ids),
+    managedProducts(env, ids),
+    reservedStock(env, ids)
+  ]);
+  return { keys, managed, reserved };
 }
 function effectiveStock(row, ctx) {
-  const base = row.delivery === "key" ? ctx.keys.get(row.id) ?? 0 : row.stock;
+  const base = ctx.managed.has(row.id) ? ctx.keys.get(row.id) ?? 0 : row.stock;
   return Math.max(0, base - (ctx.reserved.get(row.id) ?? 0));
 }
 function serializeProduct(row, usdt, stock) {
@@ -4427,6 +4706,8 @@ var init_public = __esm({
       const number = orderNumber();
       const accessToken = randomId(24);
       const stamp = nowIso();
+      const { currentUser: currentUser2 } = await Promise.resolve().then(() => (init_user_auth(), user_auth_exports));
+      const user = await currentUser2(c);
       if (couponCode) {
         const claim = await c.env.DB.prepare(
           `UPDATE coupons SET used_count = used_count + 1, updated_at = ?
@@ -4438,9 +4719,9 @@ var init_public = __esm({
       }
       const statements = [
         c.env.DB.prepare(
-          `INSERT INTO orders (id, order_number, access_token, customer_name, customer_email, customer_discord,
+          `INSERT INTO orders (id, order_number, access_token, customer_name, customer_email, customer_discord, user_id,
         subtotal, discount, coupon_code, total, currency, status, payment_status, payment_gateway, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BDT', 'pending_payment', 'unpaid', ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BDT', 'pending_payment', 'unpaid', ?, ?, ?)`
         ).bind(
           id,
           number,
@@ -4448,6 +4729,7 @@ var init_public = __esm({
           name2,
           email,
           discord || null,
+          user?.id ?? null,
           subtotal,
           discount,
           couponCode,
@@ -4769,6 +5051,212 @@ var init_webhooks = __esm({
   }
 });
 
+// worker/routes/account.ts
+async function userOrders(env, user) {
+  const rows = await env.DB.prepare(
+    `SELECT * FROM orders
+     WHERE user_id = ? OR LOWER(customer_email) = ?
+     ORDER BY created_at DESC LIMIT 100`
+  ).bind(user.id, user.email).all();
+  const orders = [];
+  for (const order2 of rows.results ?? []) {
+    const items = await findOrderItems(env, order2.id);
+    orders.push({
+      orderNumber: order2.order_number,
+      total: order2.total,
+      currency: order2.currency,
+      status: order2.status,
+      paymentStatus: order2.payment_status,
+      createdAt: order2.created_at,
+      paidAt: order2.paid_at,
+      itemCount: items.reduce((sum, item) => sum + item.qty, 0),
+      items: items.map((item) => ({
+        id: item.id,
+        name: item.name,
+        category: item.category,
+        qty: item.qty,
+        unitPrice: item.unit_price,
+        lineTotal: item.line_total,
+        image: item.image ?? null,
+        deliveryNote: item.delivery_note ?? null,
+        deliveredItem: order2.payment_status === "paid" ? item.delivered_item : null
+      }))
+    });
+  }
+  return orders;
+}
+var accountRoutes, MIN_PASSWORD;
+var init_account = __esm({
+  "worker/routes/account.ts"() {
+    "use strict";
+    init_dist();
+    init_auth();
+    init_user_auth();
+    init_orders();
+    init_rate_limit();
+    init_util();
+    accountRoutes = new Hono3();
+    MIN_PASSWORD = 8;
+    accountRoutes.post("/register", async (c) => {
+      const limiter = await hitRateLimit(c.env, `register:${clientIp(c)}`, 10, 15 * 60 * 1e3);
+      if (limiter.limited) return c.json({ error: "Too many sign-up attempts. Please try again later." }, 429);
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const name2 = cleanText(body.name, 80);
+      const email = normalizeEmail(cleanText(body.email, 160));
+      const password = String(body.password ?? "");
+      if (name2.length < 2) return c.json({ error: "Please enter your name." }, 400);
+      if (!isValidEmail(email)) return c.json({ error: "Please enter a valid email address." }, 400);
+      if (password.length < MIN_PASSWORD) {
+        return c.json({ error: `Use a password of at least ${MIN_PASSWORD} characters.` }, 400);
+      }
+      const existing = await findUserByEmail(c.env, email);
+      if (existing) return c.json({ error: "An account with that email already exists. Please sign in." }, 409);
+      const user = await createUser(c.env, name2, email, password);
+      await c.env.DB.prepare(
+        "UPDATE orders SET user_id = ? WHERE user_id IS NULL AND LOWER(customer_email) = ?"
+      ).bind(user.id, email).run();
+      await createUserSession(c, user.id);
+      return c.json({ ok: true, user: publicUser(user) });
+    });
+    accountRoutes.post("/login", async (c) => {
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const email = normalizeEmail(cleanText(body.email, 160));
+      const password = String(body.password ?? "");
+      const limiter = await hitRateLimit(c.env, `user-login:${clientIp(c)}:${email}`, 10, 15 * 60 * 1e3);
+      if (limiter.limited) return c.json({ error: "Too many attempts. Please try again in 15 minutes." }, 429);
+      const user = email ? await findUserByEmail(c.env, email) : null;
+      const valid = user ? await verifyPassword(password, user.password_hash) : false;
+      if (!user || !valid) return c.json({ error: "Invalid email or password." }, 401);
+      await createUserSession(c, user.id);
+      return c.json({ ok: true, user: publicUser(user) });
+    });
+    accountRoutes.post("/logout", (c) => {
+      clearUserSession(c);
+      return c.json({ ok: true });
+    });
+    accountRoutes.get("/me", async (c) => {
+      const user = await currentUser(c);
+      if (!user) return c.json({ user: null });
+      const count = await c.env.DB.prepare(
+        `SELECT COUNT(*) AS n FROM orders WHERE payment_status = 'paid' AND (user_id = ? OR LOWER(customer_email) = ?)`
+      ).bind(user.id, user.email).first();
+      return c.json({ user: publicUser(user), paidOrders: count?.n ?? 0 });
+    });
+    accountRoutes.use("/*", requireUser);
+    accountRoutes.get("/orders", async (c) => {
+      const user = c.get("user");
+      return c.json({ user: publicUser(user), orders: await userOrders(c.env, user) });
+    });
+    accountRoutes.get("/dashboard", async (c) => {
+      const user = c.get("user");
+      const orders = await userOrders(c.env, user);
+      const paid = orders.filter((order2) => order2.paymentStatus === "paid");
+      return c.json({
+        user: publicUser(user),
+        stats: {
+          orders: orders.length,
+          paidOrders: paid.length,
+          spent: paid.reduce((sum, order2) => sum + order2.total, 0),
+          items: paid.reduce((sum, order2) => sum + order2.itemCount, 0)
+        },
+        orders
+      });
+    });
+    accountRoutes.get("/orders/:orderNumber", async (c) => {
+      const user = c.get("user");
+      const order2 = await findOrder(c.env, c.req.param("orderNumber"));
+      if (!order2) return c.json({ error: "Order not found." }, 404);
+      const owns = order2.user_id === user.id || order2.customer_email.toLowerCase() === user.email;
+      if (!owns) return c.json({ error: "Order not found." }, 404);
+      const items = await findOrderItems(c.env, order2.id);
+      return c.json({
+        order: publicOrder(order2, items, order2.payment_status === "paid"),
+        timeline: orderTimeline(order2)
+      });
+    });
+    accountRoutes.patch("/profile", async (c) => {
+      const user = c.get("user");
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const name2 = cleanText(body.name, 80);
+      if (name2.length < 2) return c.json({ error: "Please enter your name." }, 400);
+      await c.env.DB.prepare("UPDATE users SET name = ?, updated_at = ? WHERE id = ?").bind(name2, nowIso(), user.id).run();
+      return c.json({ ok: true, user: { ...publicUser(user), name: name2 } });
+    });
+    accountRoutes.get("/purchases", async (c) => {
+      const user = c.get("user");
+      const orders = (await userOrders(c.env, user)).filter((order2) => order2.paymentStatus === "paid");
+      return c.json({
+        purchases: orders.map((order2) => ({
+          orderNumber: order2.orderNumber,
+          purchaseDate: order2.paidAt ?? order2.createdAt,
+          items: order2.items.map((item) => ({
+            name: item.name,
+            qty: item.qty,
+            image: item.image,
+            deliveredItem: item.deliveredItem
+          }))
+        }))
+      });
+    });
+    accountRoutes.post("/orders/:orderNumber/claim", async (c) => {
+      const user = c.get("user");
+      const order2 = await findOrder(c.env, c.req.param("orderNumber"));
+      if (!order2) return c.json({ error: "Order not found." }, 404);
+      const sameEmail = order2.customer_email.toLowerCase() === user.email;
+      if (!sameEmail && order2.user_id && order2.user_id !== user.id) {
+        return c.json({ error: "Order not found." }, 404);
+      }
+      if (order2.user_id !== user.id) {
+        await c.env.DB.prepare("UPDATE orders SET user_id = ?, updated_at = ? WHERE id = ?").bind(user.id, nowIso(), order2.id).run();
+      }
+      return c.json({ ok: true });
+    });
+    accountRoutes.post("/validate-cart", async (c) => {
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const ids = [...new Set((body.items ?? []).map((item) => String(item?.id ?? "")).filter(Boolean))];
+      if (!ids.length) return c.json({ ok: false, error: "Your cart is empty." }, 400);
+      const placeholders = ids.map(() => "?").join(",");
+      const rows = await c.env.DB.prepare(
+        `SELECT p.id, p.name, p.stock,
+       (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id) AS key_count,
+       (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0) AS key_available
+     FROM products p WHERE p.id IN (${placeholders}) AND p.active = 1`
+      ).bind(...ids).all();
+      const problems = [];
+      for (const item of body.items ?? []) {
+        const row = (rows.results ?? []).find((r) => r.id === String(item?.id ?? ""));
+        const qty = toInt(item?.qty, 1);
+        if (!row) problems.push("One of the products is no longer available.");
+        else {
+          const available = row.key_count > 0 ? row.key_available : row.stock;
+          if (available < qty) problems.push(available > 0 ? `Only ${available} of ${row.name} left.` : `${row.name} is out of stock.`);
+        }
+      }
+      return c.json({ ok: problems.length === 0, problems });
+    });
+  }
+});
+
 // worker/index.ts
 var worker_exports = {};
 __export(worker_exports, {
@@ -4801,6 +5289,7 @@ var init_worker = __esm({
     init_admin();
     init_public();
     init_webhooks();
+    init_account();
     app = new Hono3();
     app.use("*", async (c, next) => {
       try {
@@ -4816,6 +5305,7 @@ var init_worker = __esm({
       return c.json({ ok: true, database: Boolean(c.env.DB), media: Boolean(c.env.FILES), session: Boolean(secret || c.env.SESSION_SECRET) });
     });
     app.route("/api", publicRoutes);
+    app.route("/api/account", accountRoutes);
     app.route("/api/webhooks", webhookRoutes);
     app.route("/api/admin", adminRoutes);
     app.route("/api/media", mediaRoutes());
@@ -4836,6 +5326,9 @@ var init_worker = __esm({
       "/sale-proof",
       "/proof",
       "/support",
+      "/account",
+      "/login",
+      "/register",
       "/blackhole"
     ]);
     app.all("*", async (c) => {

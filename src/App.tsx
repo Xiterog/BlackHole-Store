@@ -13,6 +13,7 @@ import { TrackPage } from './pages/Track'
 import { ProofPage } from './pages/Proof'
 import { SupportPage } from './pages/Support'
 import { AdminPage } from './pages/Admin'
+import { AccountPage } from './pages/Account'
 import { NotFoundPage } from './pages/NotFound'
 
 function Routes() {
@@ -34,6 +35,7 @@ function Routes() {
   if (path === '/track') return <TrackPage />
   if (path === '/sale-proof' || path === '/proof') return <ProofPage />
   if (path === '/support') return <SupportPage />
+  if (path === '/account' || path === '/login' || path === '/register') return <AccountPage />
   // The dashboard is unlisted: it is reachable only at /blackhole.
   if (path === '/blackhole') return <AdminPage />
   return <NotFoundPage />

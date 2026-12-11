@@ -10,6 +10,14 @@ const SCHEMA_STATEMENTS = [
      password_hash TEXT NOT NULL,
      created_at TEXT NOT NULL
    )`,
+  `CREATE TABLE IF NOT EXISTS users (
+     id TEXT PRIMARY KEY,
+     name TEXT NOT NULL,
+     email TEXT NOT NULL UNIQUE,
+     password_hash TEXT NOT NULL,
+     created_at TEXT NOT NULL,
+     updated_at TEXT NOT NULL
+   )`,
   `CREATE TABLE IF NOT EXISTS products (
      id TEXT PRIMARY KEY,
      slug TEXT NOT NULL UNIQUE,
@@ -157,6 +165,8 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_products_category ON products(category, active)`,
   `CREATE INDEX IF NOT EXISTS idx_orders_number ON orders(order_number)`,
   `CREATE INDEX IF NOT EXISTS idx_orders_email ON orders(customer_email)`,
+  `CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
   `CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id)`,
   `CREATE INDEX IF NOT EXISTS idx_keys_product ON product_keys(product_id, used)`,
   `CREATE INDEX IF NOT EXISTS idx_support_status ON support_tickets(status, created_at)`,
@@ -194,6 +204,7 @@ async function ensureColumns(env: Env) {
   const info = await env.DB.prepare('PRAGMA table_info(orders)').all<{ name: string }>()
   const existing = new Set((info.results ?? []).map((row) => row.name))
   const wanted: [string, string][] = [
+    ['user_id', 'TEXT'],
     ['crypto_amount', 'TEXT'],
     ['crypto_rate', 'TEXT'],
     ['crypto_address', 'TEXT'],
@@ -203,6 +214,13 @@ async function ensureColumns(env: Env) {
   ]
   for (const [name, type] of wanted) {
     if (!existing.has(name)) await env.DB.exec(`ALTER TABLE orders ADD COLUMN ${name} ${type}`)
+  }
+
+  // Field added to stock items after the table first shipped.
+  const stockInfo = await env.DB.prepare('PRAGMA table_info(product_keys)').all<{ name: string }>()
+  const stockCols = new Set((stockInfo.results ?? []).map((row) => row.name))
+  if (!stockCols.has('used_at')) {
+    await env.DB.exec('ALTER TABLE product_keys ADD COLUMN used_at TEXT')
   }
 }
 

@@ -101,6 +101,7 @@ async function resolveCoupon(env: Env, rawCode: string, subtotal: number): Promi
 
 interface StockContext {
   keys: Map<string, number>
+  managed: Set<string>
   reserved: Map<string, number>
 }
 
@@ -143,14 +144,31 @@ async function reservedStock(env: Env, ids: string[]): Promise<Map<string, numbe
   return map
 }
 
-async function stockContext(env: Env, ids: string[]): Promise<StockContext> {
-  const [keys, reserved] = await Promise.all([keyAvailability(env, ids), reservedStock(env, ids)])
-  return { keys, reserved }
+async function managedProducts(env: Env, ids: string[]): Promise<Set<string>> {
+  const set = new Set<string>()
+  if (!ids.length) return set
+  const placeholders = ids.map(() => '?').join(',')
+  const rows = await env.DB.prepare(
+    `SELECT DISTINCT product_id AS id FROM product_keys WHERE product_id IN (${placeholders})`,
+  )
+    .bind(...ids)
+    .all<{ id: string }>()
+  for (const row of rows.results ?? []) set.add(row.id)
+  return set
 }
 
-/** Keys are the inventory for key products; stock minus reservations for the rest. */
+async function stockContext(env: Env, ids: string[]): Promise<StockContext> {
+  const [keys, managed, reserved] = await Promise.all([
+    keyAvailability(env, ids),
+    managedProducts(env, ids),
+    reservedStock(env, ids),
+  ])
+  return { keys, managed, reserved }
+}
+
+/** A product with stock items sells only those items; older products use the counter. */
 function effectiveStock(row: ProductRow, ctx: StockContext): number {
-  const base = row.delivery === 'key' ? (ctx.keys.get(row.id) ?? 0) : row.stock
+  const base = ctx.managed.has(row.id) ? (ctx.keys.get(row.id) ?? 0) : row.stock
   return Math.max(0, base - (ctx.reserved.get(row.id) ?? 0))
 }
 
@@ -382,6 +400,8 @@ publicRoutes.post('/orders', async (c) => {
   const number = orderNumber()
   const accessToken = randomId(24)
   const stamp = nowIso()
+  const { currentUser } = await import('../user-auth')
+  const user = await currentUser(c as any)
 
   // Claim the coupon atomically before the order exists. A usage limit cannot
   // be exceeded by two checkouts racing for the last use; the use is given back
@@ -400,9 +420,9 @@ publicRoutes.post('/orders', async (c) => {
 
   const statements: D1PreparedStatement[] = [
     c.env.DB.prepare(
-      `INSERT INTO orders (id, order_number, access_token, customer_name, customer_email, customer_discord,
+      `INSERT INTO orders (id, order_number, access_token, customer_name, customer_email, customer_discord, user_id,
         subtotal, discount, coupon_code, total, currency, status, payment_status, payment_gateway, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BDT', 'pending_payment', 'unpaid', ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'BDT', 'pending_payment', 'unpaid', ?, ?, ?)`,
     ).bind(
       id,
       number,
@@ -410,6 +430,7 @@ publicRoutes.post('/orders', async (c) => {
       name,
       email,
       discord || null,
+      user?.id ?? null,
       subtotal,
       discount,
       couponCode,

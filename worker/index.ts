@@ -3,6 +3,7 @@ import { ensureSchema, getSetting } from './schema'
 import { adminRoutes } from './routes/admin'
 import { publicRoutes } from './routes/public'
 import { webhookRoutes } from './routes/webhooks'
+import { accountRoutes } from './routes/account'
 
 const app = new Hono<{ Bindings: Env }>()
 
@@ -22,6 +23,7 @@ app.get('/api/health', async (c) => {
 })
 
 app.route('/api', publicRoutes)
+app.route('/api/account', accountRoutes)
 app.route('/api/webhooks', webhookRoutes)
 app.route('/api/admin', adminRoutes)
 app.route('/api/media', mediaRoutes())
@@ -62,6 +64,9 @@ const SPA_ROUTES = new Set([
   '/sale-proof',
   '/proof',
   '/support',
+  '/account',
+  '/login',
+  '/register',
   '/blackhole',
 ])
 

@@ -179,6 +179,32 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  account: {
+    me: () => request<{ user: AccountUser | null; paidOrders?: number }>('/api/account/me'),
+    register: (payload: { name: string; email: string; password: string }) =>
+      request<{ ok: boolean; user: AccountUser }>('/api/account/register', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    login: (email: string, password: string) =>
+      request<{ ok: boolean; user: AccountUser }>('/api/account/login', {
+        method: 'POST',
+        body: JSON.stringify({ email, password }),
+      }),
+    logout: () => request<{ ok: boolean }>('/api/account/logout', { method: 'POST' }),
+    dashboard: () => request<AccountDashboard>('/api/account/dashboard'),
+    orders: () => request<{ user: AccountUser; orders: AccountOrder[] }>('/api/account/orders'),
+    order: (orderNumber: string) =>
+      request<{ order: Order; timeline: TimelineStep[] }>(
+        `/api/account/orders/${encodeURIComponent(orderNumber)}`,
+      ),
+    updateProfile: (name: string) =>
+      request<{ ok: boolean; user: AccountUser }>('/api/account/profile', {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }),
+  },
+
   admin: {
     setupStatus: () => request<{ needsSetup: boolean; requiresToken: boolean }>('/api/admin/setup-status'),
     setup: (email: string, password: string, token?: string) =>
@@ -204,6 +230,23 @@ export const api = {
         body: JSON.stringify({ keys }),
       }),
     keyStats: (id: string) => request<{ available: number; used: number }>(`/api/admin/products/${id}/keys`),
+    inventory: () => request<AdminInventory>('/api/admin/inventory'),
+    stock: (id: string) =>
+      request<{ product: { id: string; name: string; stock: number }; available: number; sold: number; items: AdminStockItem[] }>(
+        `/api/admin/products/${id}/stock`,
+      ),
+    addStock: (id: string, payload: { items?: string; quantity?: number }) =>
+      request<{ ok: boolean; added: number }>(`/api/admin/products/${id}/stock`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
+    updateStockItem: (itemId: string, secret: string) =>
+      request<{ ok: boolean }>(`/api/admin/stock/${itemId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ secret }),
+      }),
+    deleteStockItem: (itemId: string) =>
+      request<{ ok: boolean }>(`/api/admin/stock/${itemId}`, { method: 'DELETE' }),
     orders: (params: { q?: string; status?: string } = {}) => {
       const search = new URLSearchParams()
       if (params.q) search.set('q', params.q)
@@ -284,6 +327,8 @@ export interface AdminProduct {
   delivery: string
   delivery_note: string
   sort_order: number
+  available_items?: number
+  sold_items?: number
 }
 
 export interface AdminOrder {
@@ -297,6 +342,84 @@ export interface AdminOrder {
   payment_gateway: string | null
   created_at: string
   paid_at: string | null
+}
+
+export interface AccountUser {
+  id: string
+  name: string
+  email: string
+  createdAt: string
+}
+
+export interface AccountOrderItem {
+  id: string
+  name: string
+  category: string
+  qty: number
+  unitPrice: number
+  lineTotal: number
+  image: string | null
+  deliveryNote: string | null
+  deliveredItem: string | null
+}
+
+export interface AccountOrder {
+  orderNumber: string
+  total: number
+  currency: string
+  status: string
+  paymentStatus: string
+  createdAt: string
+  paidAt: string | null
+  itemCount: number
+  items: AccountOrderItem[]
+}
+
+export interface AccountDashboard {
+  user: AccountUser
+  stats: { orders: number; paidOrders: number; spent: number; items: number }
+  orders: AccountOrder[]
+}
+
+export interface AdminStockItem {
+  id: string
+  secret: string
+  used: number
+  used_at: string | null
+  created_at: string
+  order_number: string | null
+  customer_email: string | null
+}
+
+export interface AdminInventoryProduct {
+  id: string
+  name: string
+  slug: string
+  category: string
+  price: number
+  stock: number
+  available: number
+  sold: number
+  active: boolean
+  delivery: string
+  low: boolean
+  outOfStock: boolean
+}
+
+export interface AdminInventory {
+  summary: { products: number; available: number; sold: number; lowStock: number; outOfStock: number }
+  products: AdminInventoryProduct[]
+  recent: {
+    item_id: string
+    secret: string
+    used: number
+    used_at: string | null
+    created_at: string
+    product_name: string
+    order_number: string | null
+    customer_email: string | null
+    paid_at: string | null
+  }[]
 }
 
 export interface AdminCategory {

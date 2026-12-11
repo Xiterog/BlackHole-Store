@@ -29,6 +29,19 @@ export function CheckoutPage() {
   const [applyingCoupon, setApplyingCoupon] = useState(false)
   const lastSubtotal = useRef(subtotal)
 
+  // A signed-in shopper does not retype their details; the order is also tied
+  // to their account so it appears in their dashboard.
+  useEffect(() => {
+    api.account
+      .me()
+      .then((res) => {
+        if (!res.user) return
+        setName((current) => current || res.user!.name)
+        setEmail((current) => current || res.user!.email)
+      })
+      .catch(() => undefined)
+  }, [])
+
   useEffect(() => {
     api
       .config()

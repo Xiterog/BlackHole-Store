@@ -3,6 +3,8 @@ import {
   api,
   type AdminCategory,
   type AdminCoupon,
+  type AdminInventory,
+  type AdminStockItem,
   type AdminEmail,
   type AdminOrder,
   type AdminOverview,
@@ -17,7 +19,7 @@ import { StatusPill } from '../components/OrderDetail'
 import { BrandMark } from '../components/BrandMark'
 import { Check, Close, Grid, Logout, Mail, Package, Percent, Plus, Refresh, SearchIcon, Tag, Ticket } from '../components/Icons'
 
-type Tab = 'overview' | 'products' | 'categories' | 'orders' | 'coupons' | 'support' | 'emails'
+type Tab = 'overview' | 'products' | 'inventory' | 'categories' | 'orders' | 'coupons' | 'support' | 'emails'
 
 export function AdminPage() {
   useSEO('Admin', 'BlackHole MarketPlace administration.')
@@ -373,6 +375,7 @@ function Dashboard({ admin, onLogout }: { admin: { email: string }; onLogout: ()
   const nav: { key: Tab; label: string; icon: typeof Grid }[] = [
     { key: 'overview', label: 'Overview', icon: Grid },
     { key: 'products', label: 'Products', icon: Tag },
+    { key: 'inventory', label: 'Inventory', icon: Package },
     { key: 'categories', label: 'Categories', icon: Tag },
     { key: 'orders', label: 'Orders', icon: Package },
     { key: 'coupons', label: 'Coupons', icon: Percent },
@@ -434,6 +437,7 @@ function Dashboard({ admin, onLogout }: { admin: { email: string }; onLogout: ()
             <p>
               {tab === 'overview' && 'Revenue, orders and stock at a glance'}
               {tab === 'products' && 'Catalogue, prices and inventory'}
+              {tab === 'inventory' && 'Stock levels, unique delivery items and recent sales'}
               {tab === 'orders' && 'Search, verify and fulfil orders'}
               {tab === 'coupons' && 'Discount codes for the storefront'}
               {tab === 'categories' && 'Shop sections and their storefront labels'}
@@ -573,6 +577,8 @@ function Dashboard({ admin, onLogout }: { admin: { email: string }; onLogout: ()
             </div>
           </section>
         )}
+
+        {tab === 'inventory' && <InventoryTab notify={notify} />}
 
         {tab === 'orders' && (
           <section>
@@ -2086,6 +2092,368 @@ function OrderModal({
           disabled={busy || order.paymentStatus !== 'paid'}
         >
           Refund order
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
+function InventoryTab({ notify }: { notify: (message: string, type?: 'ok' | 'err') => void }) {
+  const [data, setData] = useState<AdminInventory | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [managing, setManaging] = useState<{ id: string; name: string } | null>(null)
+
+  const load = () => {
+    setLoading(true)
+    api.admin
+      .inventory()
+      .then(setData)
+      .catch((err: Error) => notify(err.message, 'err'))
+      .finally(() => setLoading(false))
+  }
+
+  useEffect(load, [])
+
+  return (
+    <section className="stack stack-1">
+      <div className="stat-grid">
+        <div className="panel stat">
+          <small>Products</small>
+          <b>{data?.summary.products ?? '—'}</b>
+        </div>
+        <div className="panel stat">
+          <small>Available stock</small>
+          <b>{data?.summary.available ?? '—'}</b>
+        </div>
+        <div className="panel stat">
+          <small>Sold items</small>
+          <b>{data?.summary.sold ?? '—'}</b>
+        </div>
+        <div className="panel stat">
+          <small>Low stock</small>
+          <b>{data?.summary.lowStock ?? '—'}</b>
+        </div>
+        <div className="panel stat">
+          <small>Out of stock</small>
+          <b>{data?.summary.outOfStock ?? '—'}</b>
+        </div>
+      </div>
+
+      <div className="admin-toolbar">
+        <h2 style={{ margin: 0, fontSize: '1.2rem' }}>Stock by product</h2>
+        <button className="icon-btn" onClick={load} aria-label="Refresh inventory" disabled={loading}>
+          <Refresh />
+        </button>
+      </div>
+
+      <div className="panel panel--flush table-wrap">
+        <table className="data">
+          <thead>
+            <tr>
+              <th>Product</th>
+              <th>Available</th>
+              <th>Sold</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {(data?.products ?? []).map((product) => (
+              <tr key={product.id}>
+                <td>
+                  <div className="cell-title">
+                    <span>
+                      <b>{product.name}</b>
+                      <small>{product.category}</small>
+                    </span>
+                  </div>
+                </td>
+                <td>
+                  <b>{product.available}</b>
+                  <small style={{ display: 'block', opacity: 0.55 }}>{product.stock} listed</small>
+                </td>
+                <td>{product.sold}</td>
+                <td>
+                  {product.outOfStock ? (
+                    <span className="status-pill status-pill--cancelled">Out of stock</span>
+                  ) : product.low ? (
+                    <span className="status-pill status-pill--pending_payment">Low stock</span>
+                  ) : (
+                    <span className="status-pill status-pill--paid">In stock</span>
+                  )}
+                </td>
+                <td>
+                  <button
+                    className="mini-btn"
+                    onClick={() => setManaging({ id: product.id, name: product.name })}
+                  >
+                    Manage stock
+                  </button>
+                </td>
+              </tr>
+            ))}
+            {!data?.products.length && (
+              <tr>
+                <td colSpan={5} style={{ textAlign: 'center', opacity: 0.6 }}>
+                  {loading ? 'Loading inventory…' : 'No products yet.'}
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="panel">
+        <div className="panel__head">
+          <h2>Recent stock activity</h2>
+          <span>Newest first</span>
+        </div>
+        {data?.recent.length ? (
+          <div className="stack stack-1">
+            {data.recent.map((row) => (
+              <div key={row.item_id} className="row between small" style={{ gap: '1rem' }}>
+                <span>
+                  <b>{row.product_name}</b>{' '}
+                  {row.used ? (
+                    <span className="mono" style={{ opacity: 0.6 }}>
+                      sold · {row.order_number ?? '—'}
+                    </span>
+                  ) : (
+                    <span className="mono" style={{ opacity: 0.6 }}>added</span>
+                  )}
+                </span>
+                <span className="mono" style={{ opacity: 0.55 }}>
+                  {new Date(row.used_at ?? row.created_at).toLocaleString('en-GB')}
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="small">No stock activity yet. Add stock items from a product below.</p>
+        )}
+      </div>
+
+      {managing && (
+        <StockModal
+          product={managing}
+          onClose={() => setManaging(null)}
+          notify={notify}
+          onChanged={load}
+        />
+      )}
+    </section>
+  )
+}
+
+function StockModal({
+  product,
+  onClose,
+  notify,
+  onChanged,
+}: {
+  product: { id: string; name: string }
+  onClose: () => void
+  notify: (message: string, type?: 'ok' | 'err') => void
+  onChanged: () => void
+}) {
+  const [items, setItems] = useState<AdminStockItem[]>([])
+  const [available, setAvailable] = useState(0)
+  const [sold, setSold] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState('')
+  const [quantity, setQuantity] = useState<number | ''>('')
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [editValue, setEditValue] = useState('')
+
+  const load = () => {
+    api.admin
+      .stock(product.id)
+      .then((res) => {
+        setItems(res.items)
+        setAvailable(res.available)
+        setSold(res.sold)
+      })
+      .catch((err: Error) => notify(err.message, 'err'))
+  }
+
+  useEffect(load, [product.id])
+
+  const refresh = () => {
+    load()
+    onChanged()
+  }
+
+  const add = async () => {
+    const qty = typeof quantity === 'number' ? quantity : 0
+    if (!adding.trim() && qty <= 0) {
+      notify('Paste at least one stock item, or choose a quantity.', 'err')
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await api.admin.addStock(product.id, {
+        items: adding,
+        quantity: qty,
+      })
+      notify(`${res.added} stock item${res.added === 1 ? '' : 's'} added.`)
+      setAdding('')
+      setQuantity('')
+      refresh()
+    } catch (err) {
+      notify((err as Error).message, 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const saveEdit = async (itemId: string) => {
+    if (!editValue.trim()) return
+    setBusy(true)
+    try {
+      await api.admin.updateStockItem(itemId, editValue)
+      notify('Stock item updated.')
+      setEditingId(null)
+      refresh()
+    } catch (err) {
+      notify((err as Error).message, 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const remove = async (itemId: string) => {
+    if (!window.confirm('Remove this stock item? This cannot be undone.')) return
+    setBusy(true)
+    try {
+      await api.admin.deleteStockItem(itemId)
+      notify('Stock item removed.')
+      refresh()
+    } catch (err) {
+      notify((err as Error).message, 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal title={`Inventory · ${product.name}`} onClose={onClose}>
+      <div className="row mb-2">
+        <span className="status-pill status-pill--delivered">{available} available</span>
+        <span className="status-pill">{sold} sold</span>
+      </div>
+
+      <div className="field">
+        <label htmlFor="stock-items">Add stock items (one unique delivery per line)</label>
+        <textarea
+          id="stock-items"
+          className="textarea"
+          placeholder={'user@example.com:password\nhttps://discord.gift/xxxx\nOR paste one code per line'}
+          value={adding}
+          onChange={(e) => setAdding(e.target.value)}
+        />
+        <p className="form-hint">
+          Each line becomes one item and is handed to exactly one buyer after a verified payment.
+        </p>
+      </div>
+
+      <div className="field">
+        <label>Quick add quantity</label>
+        <div className="qty-row">
+          {[1, 2, 5, 10].map((value) => (
+            <button
+              key={value}
+              type="button"
+              className="mini-btn"
+              onClick={() => setQuantity((current) => (current === value ? '' : value))}
+              style={quantity === value ? { borderColor: 'var(--orange)', color: 'var(--orange)' } : undefined}
+            >
+              +{value}
+            </button>
+          ))}
+          <input
+            className="input"
+            type="number"
+            min={1}
+            max={500}
+            placeholder="Custom"
+            value={quantity}
+            onChange={(e) => setQuantity(e.target.value === '' ? '' : Number(e.target.value))}
+            style={{ width: 110 }}
+          />
+        </div>
+        <p className="form-hint">
+          Quantity only adds placeholder items when no details are pasted. Edit each one with its real details.
+        </p>
+      </div>
+
+      <div className="row mb-2" style={{ justifyContent: 'flex-end' }}>
+        <button className="btn btn--accent btn--sm" onClick={add} disabled={busy}>
+          {busy ? 'Adding…' : 'Add stock'}
+        </button>
+      </div>
+
+      <div className="stack stack-1" style={{ maxHeight: '40vh', overflowY: 'auto' }}>
+        {items.map((item) => (
+          <div key={item.id} className="inv-item">
+            <span className={`status-pill ${item.used ? 'status-pill--cancelled' : 'status-pill--paid'}`}>
+              {item.used ? 'Sold' : 'Available'}
+            </span>
+            <div className="inv-item__body">
+              {editingId === item.id ? (
+                <textarea
+                  className="textarea"
+                  style={{ minHeight: 70 }}
+                  value={editValue}
+                  onChange={(e) => setEditValue(e.target.value)}
+                />
+              ) : (
+                <>
+                  <code>{item.secret}</code>
+                  {item.used && (
+                    <small style={{ display: 'block', opacity: 0.6 }}>
+                      {item.order_number ?? 'order'} · {item.customer_email ?? 'customer'}
+                    </small>
+                  )}
+                </>
+              )}
+            </div>
+            {!item.used && (
+              <div className="row" style={{ gap: '0.3rem' }}>
+                {editingId === item.id ? (
+                  <>
+                    <button className="mini-btn" onClick={() => void saveEdit(item.id)} disabled={busy}>
+                      Save
+                    </button>
+                    <button className="mini-btn" onClick={() => setEditingId(null)}>
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      className="mini-btn"
+                      onClick={() => {
+                        setEditingId(item.id)
+                        setEditValue(item.secret)
+                      }}
+                    >
+                      Edit
+                    </button>
+                    <button className="mini-btn mini-btn--danger" onClick={() => void remove(item.id)} disabled={busy}>
+                      Remove
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+        {!items.length && <p className="small">No stock items yet for this product.</p>}
+      </div>
+
+      <div className="row mt-2" style={{ justifyContent: 'flex-end' }}>
+        <button className="btn btn--outline btn--sm" onClick={onClose}>
+          Close
         </button>
       </div>
     </Modal>

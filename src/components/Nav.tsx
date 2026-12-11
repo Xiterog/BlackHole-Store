@@ -68,6 +68,9 @@ export function Nav() {
             <a className="nav__proof" href={PROOF_URL} target="_blank" rel="noopener noreferrer">
               Sale Proof
             </a>
+            <Link to="/account" className="nav__proof">
+              Account
+            </Link>
             <Link to="/products" className="icon-btn" aria-label="Search products">
               <SearchIcon />
             </Link>
@@ -101,6 +104,9 @@ export function Nav() {
               <span>↗</span>
             </Link>
           ))}
+          <Link to="/account" onClick={() => setOpen(false)}>
+            My account <span>↗</span>
+          </Link>
           <a href={PROOF_URL} target="_blank" rel="noopener noreferrer">
             Sale Proof <span>Trustify ↗</span>
           </a>

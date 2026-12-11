@@ -189,14 +189,19 @@ adminRoutes.get('/overview', async (c) => {
 })
 
 adminRoutes.get('/products', async (c) => {
-  const rows = await c.env.DB.prepare('SELECT * FROM products ORDER BY sort_order ASC, created_at ASC').all<
-    Record<string, unknown>
-  >()
+  const rows = await c.env.DB.prepare(
+    `SELECT p.*,
+       (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0) AS available_items,
+       (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 1) AS sold_items
+     FROM products p ORDER BY p.sort_order ASC, p.created_at ASC`,
+  ).all<Record<string, unknown>>()
   const products = (rows.results ?? []).map((row) => ({
     ...row,
     features: safeJsonParse<string[]>(String(row.features ?? '[]'), []),
     active: Number(row.active) === 1,
     featured: Number(row.featured) === 1,
+    available_items: Number(row.available_items ?? 0),
+    sold_items: Number(row.sold_items ?? 0),
   }))
   return c.json({ products })
 })
@@ -352,6 +357,7 @@ adminRoutes.post('/products/:id/keys', async (c) => {
     ).bind(randomId(), id, secret, stamp),
   )
   await c.env.DB.batch(statements)
+  await syncProductStock(c.env, id)
   return c.json({ ok: true, added: keys.length })
 })
 
@@ -366,6 +372,183 @@ adminRoutes.get('/products/:id/keys', async (c) => {
     .bind(id)
     .first<{ n: number }>()
   return c.json({ available: available?.n ?? 0, used: used?.n ?? 0 })
+})
+
+/** Adds stock items to a product. One line is one unique delivery item. */
+async function addStockItems(env: Env, productId: string, raw: unknown): Promise<number> {
+  const list = Array.isArray(raw) ? raw : String(raw ?? '').split('\n')
+  const items = list
+    .map((item) => cleanText(item, 2000))
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 500)
+  if (!items.length) return 0
+  const stamp = nowIso()
+  await env.DB.batch(
+    items.map((secret) =>
+      env.DB.prepare('INSERT INTO product_keys (id, product_id, secret, used, created_at) VALUES (?, ?, ?, 0, ?)').bind(
+        randomId(),
+        productId,
+        secret,
+        stamp,
+      ),
+    ),
+  )
+  await syncProductStock(env, productId)
+  return items.length
+}
+
+/** A product that uses stock items keeps products.stock equal to the unused count. */
+async function syncProductStock(env: Env, productId: string) {
+  await env.DB.prepare(
+    `UPDATE products SET stock = CASE
+       WHEN EXISTS (SELECT 1 FROM product_keys WHERE product_id = products.id)
+         THEN (SELECT COUNT(*) FROM product_keys WHERE product_id = products.id AND used = 0)
+       ELSE stock END,
+       updated_at = ?
+     WHERE id = ?`,
+  )
+    .bind(nowIso(), productId)
+    .run()
+}
+
+adminRoutes.get('/inventory', async (c) => {
+  const db = c.env.DB
+  const [products, totals, recent] = await Promise.all([
+    db
+      .prepare(
+        `SELECT p.id, p.name, p.slug, p.category, p.price, p.stock, p.active, p.delivery,
+           (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0) AS available_items,
+           (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 1) AS sold_items
+         FROM products p ORDER BY p.sort_order ASC, p.name ASC`,
+      )
+      .all<Record<string, unknown>>(),
+    db
+      .prepare(
+        `SELECT
+           (SELECT COUNT(*) FROM products) AS products,
+           (SELECT COUNT(*) FROM product_keys WHERE used = 0) AS available,
+           (SELECT COUNT(*) FROM product_keys WHERE used = 1) AS sold`,
+      )
+      .first<{ products: number; available: number; sold: number }>(),
+    db
+      .prepare(
+        `SELECT k.id AS item_id, k.secret, k.used, k.used_at, k.created_at, p.name AS product_name,
+           o.order_number, o.customer_email, o.paid_at
+         FROM product_keys k
+         JOIN products p ON p.id = k.product_id
+         LEFT JOIN orders o ON o.id = k.order_id
+         ORDER BY k.used DESC, COALESCE(k.used_at, k.created_at) DESC LIMIT 20`,
+      )
+      .all<Record<string, unknown>>(),
+  ])
+
+  const list = (products.results ?? []).map((row) => {
+    const available = Number(row.available_items ?? 0)
+    const sold = Number(row.sold_items ?? 0)
+    const stock = available + sold > 0 ? available : Number(row.stock ?? 0)
+    return {
+      ...row,
+      available,
+      sold,
+      stock,
+      active: Number(row.active) === 1,
+      low: stock > 0 && stock <= 3,
+      outOfStock: stock <= 0,
+    }
+  })
+
+  return c.json({
+    summary: {
+      products: totals?.products ?? list.length,
+      available: totals?.available ?? 0,
+      sold: totals?.sold ?? 0,
+      lowStock: list.filter((p) => p.low).length,
+      outOfStock: list.filter((p) => p.outOfStock).length,
+    },
+    products: list,
+    recent: recent.results ?? [],
+  })
+})
+
+adminRoutes.get('/products/:id/stock', async (c) => {
+  const id = c.req.param('id')
+  const product = await c.env.DB.prepare('SELECT id, name, stock FROM products WHERE id = ?').bind(id).first()
+  if (!product) return c.json({ error: 'Product not found.' }, 404)
+  const rows = await c.env.DB.prepare(
+    `SELECT k.id, k.secret, k.used, k.used_at, k.created_at, o.order_number, o.customer_email
+     FROM product_keys k LEFT JOIN orders o ON o.id = k.order_id
+     WHERE k.product_id = ? ORDER BY k.used ASC, k.rowid DESC`,
+  )
+    .bind(id)
+    .all()
+  const items = rows.results ?? []
+  return c.json({
+    product,
+    available: items.filter((item) => Number((item as Record<string, unknown>).used) === 0).length,
+    sold: items.filter((item) => Number((item as Record<string, unknown>).used) === 1).length,
+    items,
+  })
+})
+
+adminRoutes.post('/products/:id/stock', async (c) => {
+  const id = c.req.param('id')
+  const product = await c.env.DB.prepare('SELECT id FROM products WHERE id = ?').bind(id).first()
+  if (!product) return c.json({ error: 'Product not found.' }, 404)
+
+  let body: { items?: unknown; keys?: unknown; quantity?: number }
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: 'Invalid request body' }, 400)
+  }
+
+  // Quantity presets (1, 2, 5, 10 or custom) create placeholder items when no
+  // unique details are pasted. They can be edited later with the real details.
+  const quantity = Math.min(500, Math.max(0, toInt(body.quantity, 0)))
+  const raw = body.items ?? body.keys
+  let added = await addStockItems(c.env, id, raw)
+  if (!added && quantity > 0) {
+    const placeholders = Array.from({ length: quantity }, (_, i) => `${i + 1}`)
+    added = await addStockItems(c.env, id, placeholders)
+  }
+  if (!added) return c.json({ error: 'Paste at least one stock item, or choose a quantity.' }, 400)
+  return c.json({ ok: true, added })
+})
+
+adminRoutes.patch('/stock/:itemId', async (c) => {
+  const itemId = c.req.param('itemId')
+  let body: { secret?: string }
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: 'Invalid request body' }, 400)
+  }
+  const secret = cleanText(body.secret, 2000).trim()
+  if (!secret) return c.json({ error: 'Stock details cannot be empty.' }, 400)
+  const item = await c.env.DB.prepare('SELECT id, product_id, used FROM product_keys WHERE id = ?')
+    .bind(itemId)
+    .first<{ id: string; product_id: string; used: number }>()
+  if (!item) return c.json({ error: 'Stock item not found.' }, 404)
+  if (Number(item.used) === 1) {
+    return c.json({ error: 'A sold item cannot be edited. Add a new item instead.' }, 409)
+  }
+  await c.env.DB.prepare('UPDATE product_keys SET secret = ? WHERE id = ?').bind(secret, itemId).run()
+  return c.json({ ok: true })
+})
+
+adminRoutes.delete('/stock/:itemId', async (c) => {
+  const itemId = c.req.param('itemId')
+  const item = await c.env.DB.prepare('SELECT id, product_id, used FROM product_keys WHERE id = ?')
+    .bind(itemId)
+    .first<{ id: string; product_id: string; used: number }>()
+  if (!item) return c.json({ error: 'Stock item not found.' }, 404)
+  if (Number(item.used) === 1) {
+    return c.json({ error: 'A sold item cannot be removed. It belongs to a customer order.' }, 409)
+  }
+  await c.env.DB.prepare('DELETE FROM product_keys WHERE id = ? AND used = 0').bind(itemId).run()
+  await syncProductStock(c.env, item.product_id)
+  return c.json({ ok: true })
 })
 
 const CATEGORY_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,49}$/

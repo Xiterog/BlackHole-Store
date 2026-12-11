@@ -101,6 +101,17 @@ export function publicOrder(order: OrderRow, items: OrderItemRow[], revealDelive
 function confirmationTemplate(order: OrderRow, items: OrderItemRow[], origin: string) {
   const lines = items.map((i) => `  • ${i.name} × ${i.qty} — ৳${i.line_total.toLocaleString('en-US')}`)
   const paid = order.payment_status === 'paid'
+  const deliveries = paid
+    ? items
+        .filter((i) => i.delivered_item)
+        .flatMap((i) => [
+          '',
+          `YOUR DELIVERY — ${i.name}`,
+          ...String(i.delivered_item)
+            .split('\n')
+            .map((line, index) => `  ${i.qty > 1 ? `${index + 1}. ` : ''}${line}`),
+        ])
+    : []
   return [
     `Hello ${order.customer_name},`,
     '',
@@ -113,10 +124,13 @@ function confirmationTemplate(order: OrderRow, items: OrderItemRow[], origin: st
     '',
     `Total: ৳${order.total.toLocaleString('en-US')} (BDT)`,
     `Status: ${order.status.replace(/_/g, ' ')}`,
+    ...deliveries,
     '',
+    paid ? 'Your purchases stay available in your account dashboard.' : '',
     `Track your order: ${origin}/track?order=${encodeURIComponent(order.order_number)}&email=${encodeURIComponent(
       order.customer_email,
     )}`,
+    `Your account: ${origin}/account`,
     '',
     'We never ask for your Microsoft or Discord password. If anyone does, it is not us.',
     '',
@@ -231,34 +245,44 @@ export async function fulfilOrder(env: Env, orderNumber: string, input: FulfilIn
   const items = await findOrderItems(env, order.id)
   const delivered = new Map<string, string[]>()
   let needsManual = false
-  const stockStatements: D1PreparedStatement[] = []
 
+  // Every stock item is one unique delivery reference. Each one is claimed with
+  // a conditional UPDATE, so a row can only ever belong to one order and two
+  // simultaneous payments cannot receive the same item.
   for (const item of items) {
-    if (item.delivery === 'key') {
-      const keys = await env.DB.prepare(
-        'SELECT id, secret FROM product_keys WHERE product_id = ? AND used = 0 ORDER BY rowid LIMIT ?',
+    const pool = await env.DB.prepare(
+      'SELECT id FROM product_keys WHERE product_id = ? AND used = 0 ORDER BY rowid LIMIT ?',
+    )
+      .bind(item.product_id, item.qty + 10)
+      .all<{ id: string }>()
+
+    const codes: string[] = []
+    for (const candidate of pool.results ?? []) {
+      if (codes.length >= item.qty) break
+      const claimStamp = nowIso()
+      const claim = await env.DB.prepare(
+        'UPDATE product_keys SET used = 1, order_id = ?, used_at = ? WHERE id = ? AND used = 0',
       )
-        .bind(item.product_id, item.qty)
-        .all<{ id: string; secret: string }>()
-      const assigned = keys.results ?? []
-      if (assigned.length) {
-        delivered.set(
-          item.id,
-          assigned.map((k) => k.secret),
-        )
-        for (const key of assigned) {
-          stockStatements.push(
-            env.DB.prepare('UPDATE product_keys SET used = 1, order_id = ? WHERE id = ?').bind(order.id, key.id),
-          )
-        }
+        .bind(order.id, claimStamp, candidate.id)
+        .run()
+      if (!claim.meta?.changes) continue
+      const row = await env.DB.prepare('SELECT secret FROM product_keys WHERE id = ?')
+        .bind(candidate.id)
+        .first<{ secret: string }>()
+      if (row?.secret) {
+        codes.push(row.secret)
+      } else {
+        // An empty row cannot be delivered; put it back in the pool.
+        await env.DB.prepare('UPDATE product_keys SET used = 0, order_id = NULL, used_at = NULL WHERE id = ?')
+          .bind(candidate.id)
+          .run()
       }
-      if (assigned.length < item.qty) needsManual = true
-    } else {
-      needsManual = true
     }
+    if (codes.length) delivered.set(item.id, codes)
+    if (codes.length < item.qty) needsManual = true
   }
 
-  const statements: D1PreparedStatement[] = [...stockStatements]
+  const statements: D1PreparedStatement[] = []
 
   for (const item of items) {
     const codes = delivered.get(item.id)
@@ -272,12 +296,17 @@ export async function fulfilOrder(env: Env, orderNumber: string, input: FulfilIn
         'Our team is preparing your delivery. You will receive it by email and on your order page shortly.'
       statements.push(env.DB.prepare('UPDATE order_items SET delivered_item = ? WHERE id = ?').bind(note, item.id))
     }
+    // Products with stock items derive their stock from the unused rows; older
+    // products without any row keep the simple counter.
     statements.push(
-      env.DB.prepare('UPDATE products SET stock = MAX(stock - ?, 0), updated_at = ? WHERE id = ?').bind(
-        item.qty,
-        nowIso(),
-        item.product_id,
-      ),
+      env.DB.prepare(
+        `UPDATE products SET stock = CASE
+           WHEN EXISTS (SELECT 1 FROM product_keys WHERE product_id = products.id)
+             THEN (SELECT COUNT(*) FROM product_keys WHERE product_id = products.id AND used = 0)
+           ELSE MAX(stock - ?, 0) END,
+           updated_at = ?
+         WHERE id = ?`,
+      ).bind(item.qty, nowIso(), item.product_id),
     )
   }
 
