@@ -6161,7 +6161,7 @@ var TursoPrepared = class _TursoPrepared {
   }
   async first(column) {
     const result = await this._execute();
-    const rows = result.rows ?? [];
+    const rows = toObjects(result.rows, result.columns);
     if (rows.length === 0) return null;
     const row = rows[0];
     if (column) {
@@ -6169,23 +6169,15 @@ var TursoPrepared = class _TursoPrepared {
       if (val === void 0 || val === null) return null;
       return val;
     }
-    const plain = {};
-    for (const k of Object.keys(row)) {
-      const v = row[k];
-      plain[k] = v;
-    }
-    return plain;
+    return row;
   }
   async all() {
     const result = await this._execute();
-    const out = (result.rows ?? []).map((row) => {
-      const plain = {};
-      for (const k of Object.keys(row)) {
-        plain[k] = row[k];
-      }
-      return plain;
-    });
-    return { results: out, success: true, meta: { duration: 0, changes: 0, last_row_id: 0 } };
+    return {
+      results: toObjects(result.rows, result.columns),
+      success: true,
+      meta: { duration: 0, changes: 0, last_row_id: 0 }
+    };
   }
   async run() {
     const result = await this._execute();
@@ -6203,6 +6195,17 @@ var TursoPrepared = class _TursoPrepared {
     return this.client.execute(this.sql, this.args);
   }
 };
+function toObjects(rows, columns) {
+  const names = columns ?? [];
+  return (rows ?? []).map((row) => {
+    if (!Array.isArray(row)) return row;
+    const plain = {};
+    names.forEach((name2, i) => {
+      plain[name2] = row[i];
+    });
+    return plain;
+  });
+}
 function normalizeArg(value) {
   if (value === null || value === void 0) return null;
   if (typeof value === "boolean") return value ? 1 : 0;
@@ -6216,14 +6219,13 @@ function normalizeArg(value) {
 }
 async function batch(client, stmts) {
   if (stmts.length === 0) return [];
-  const list = [
-    { sql: "BEGIN", args: [] },
-    ...stmts.map((s) => ({ sql: s.sql, args: s.args })),
-    { sql: "COMMIT", args: [] }
-  ];
+  const list = stmts.map((s) => ({
+    sql: s.sql,
+    args: s.args
+  }));
   const results = await client.batch(list);
   return (results ?? []).map((r) => ({
-    results: [],
+    results: toObjects(r.rows, r.columns),
     success: true,
     meta: { duration: 0, changes: r.rowsAffected ?? 0, last_row_id: Number(r.lastInsertRowid ?? 0) }
   }));
