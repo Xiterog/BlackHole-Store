@@ -165,7 +165,6 @@ const SCHEMA_STATEMENTS = [
   `CREATE INDEX IF NOT EXISTS idx_products_category ON products(category, active)`,
   `CREATE INDEX IF NOT EXISTS idx_orders_number ON orders(order_number)`,
   `CREATE INDEX IF NOT EXISTS idx_orders_email ON orders(customer_email)`,
-  `CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_users_email ON users(email)`,
   `CREATE INDEX IF NOT EXISTS idx_order_items_order ON order_items(order_id)`,
   `CREATE INDEX IF NOT EXISTS idx_keys_product ON product_keys(product_id, used)`,
@@ -217,6 +216,8 @@ async function ensureColumns(env: Env) {
   }
 
   // Field added to stock items after the table first shipped.
+  await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id)').run()
+
   const stockInfo = await env.DB.prepare('PRAGMA table_info(product_keys)').all<{ name: string }>()
   const stockCols = new Set((stockInfo.results ?? []).map((row) => row.name))
   if (!stockCols.has('used_at')) {
