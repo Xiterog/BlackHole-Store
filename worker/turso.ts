@@ -34,32 +34,24 @@ class TursoPrepared implements D1PreparedStatement {
 
   async first<T = Record<string, unknown>>(column?: string): Promise<T | null> {
     const result = await this._execute()
-    const rows = result.rows ?? []
+    const rows = toObjects(result.rows, result.columns)
     if (rows.length === 0) return null
     const row = rows[0]
     if (column) {
-      const val = (row as Record<string, unknown>)[column]
+      const val = row[column]
       if (val === undefined || val === null) return null
       return val as T
     }
-    const plain: Record<string, unknown> = {}
-    for (const k of Object.keys(row as object)) {
-      const v = (row as Record<string, unknown>)[k]
-      plain[k] = v
-    }
-    return plain as T
+    return row as T
   }
 
   async all<T = Record<string, unknown>>(): Promise<D1Result<T>> {
     const result = await this._execute()
-    const out: T[] = (result.rows ?? []).map((row) => {
-      const plain: Record<string, unknown> = {}
-      for (const k of Object.keys(row as object)) {
-        plain[k] = (row as Record<string, unknown>)[k]
-      }
-      return plain as T
-    })
-    return { results: out, success: true, meta: { duration: 0, changes: 0, last_row_id: 0 } }
+    return {
+      results: toObjects(result.rows, result.columns) as T[],
+      success: true,
+      meta: { duration: 0, changes: 0, last_row_id: 0 },
+    }
   }
 
   async run(): Promise<D1Result> {
@@ -70,7 +62,7 @@ class TursoPrepared implements D1PreparedStatement {
       meta: {
         duration: 0,
         changes: result.rowsAffected ?? 0,
-        last_row_id: Number(result.lastInsertRowid ?? 0),
+        last_row_id: Number((result as any).lastInsertRowid ?? 0),
       },
     }
   }
@@ -78,6 +70,22 @@ class TursoPrepared implements D1PreparedStatement {
   async _execute() {
     return this.client.execute(this.sql, this.args as Parameters<ReturnType<typeof createClient>['execute']>[1])
   }
+}
+
+/** The compat client returns rows as arrays plus a separate `columns` list. */
+function toObjects(
+  rows: unknown[] | undefined,
+  columns: string[] | undefined,
+): Record<string, unknown>[] {
+  const names = columns ?? []
+  return (rows ?? []).map((row) => {
+    if (!Array.isArray(row)) return row as Record<string, unknown>
+    const plain: Record<string, unknown> = {}
+    names.forEach((name, i) => {
+      plain[name] = row[i]
+    })
+    return plain
+  })
 }
 
 function normalizeArg(value: unknown): InValue {
@@ -94,18 +102,17 @@ function normalizeArg(value: unknown): InValue {
 
 async function batch(client: ReturnType<typeof createClient>, stmts: D1PreparedStatement[]): Promise<D1Result[]> {
   if (stmts.length === 0) return []
-  // Single transaction: BEGIN, each statement, COMMIT.  `batch()` sends the
-  // array of InStatements as one atomic run.
-  const list: Array<{ sql: string; args?: InValue[] | undefined }> = [
-    { sql: 'BEGIN', args: [] },
-    ...stmts.map((s) => ({ sql: s.sql, args: s.args as InValue[] })),
-    { sql: 'COMMIT', args: [] },
-  ]
+  // `batch()` is already atomic on libSQL, and explicit BEGIN/COMMIT is
+  // rejected there, so send the statements as they are.
+  const list: Array<{ sql: string; args?: InValue[] | undefined }> = stmts.map((s) => ({
+    sql: s.sql,
+    args: s.args as InValue[],
+  }))
   const results = await client.batch(list)
   return (results ?? []).map((r) => ({
-    results: [],
+    results: toObjects(r.rows, r.columns),
     success: true,
-    meta: { duration: 0, changes: r.rowsAffected ?? 0, last_row_id: Number(r.lastInsertRowid ?? 0) },
+    meta: { duration: 0, changes: r.rowsAffected ?? 0, last_row_id: Number((r as any).lastInsertRowid ?? 0) },
   }))
 }
 
