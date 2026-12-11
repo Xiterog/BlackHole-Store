@@ -3831,14 +3831,7 @@ var init_admin = __esm({
          FROM products p ORDER BY p.sort_order ASC, p.name ASC`
         ).all(),
         db.prepare(
-          `SELECT
-           (SELECT COUNT(*) FROM products) AS products,
-           (SELECT COALESCE(SUM(CASE
-             WHEN EXISTS (SELECT 1 FROM product_keys k WHERE k.product_id = p.id)
-               THEN (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0)
-             ELSE p.stock END), 0) FROM products p) AS available,
-           (SELECT COALESCE(SUM(oi.qty), 0) FROM order_items oi JOIN orders o ON o.id = oi.order_id
-             WHERE o.payment_status = 'paid') AS sold`
+          "SELECT COUNT(*) AS products FROM products"
         ).first(),
         db.prepare(
           `SELECT k.id AS item_id, k.secret, k.used, k.used_at, k.created_at, p.name AS product_name,
@@ -3859,15 +3852,15 @@ var init_admin = __esm({
           sold,
           stock: available,
           active: Number(row.active) === 1,
-          low: stock > 0 && stock <= 3,
-          outOfStock: stock <= 0
+          low: available > 0 && available <= 3,
+          outOfStock: available <= 0
         };
       });
       return c.json({
         summary: {
           products: totals?.products ?? list.length,
-          available: totals?.available ?? list.reduce((sum, item) => sum + item.available, 0),
-          sold: totals?.sold ?? list.reduce((sum, item) => sum + item.sold, 0),
+          available: list.reduce((sum, item) => sum + item.available, 0),
+          sold: list.reduce((sum, item) => sum + item.sold, 0),
           lowStock: list.filter((p) => p.low).length,
           outOfStock: list.filter((p) => p.outOfStock).length
         },
@@ -4505,7 +4498,7 @@ function effectiveStock(row, ctx) {
   const base = ctx.managed.has(row.id) ? ctx.keys.get(row.id) ?? 0 : row.stock;
   return Math.max(0, base - (ctx.reserved.get(row.id) ?? 0));
 }
-function serializeProduct(row, usdt, stock2) {
+function serializeProduct(row, usdt, stock) {
   return {
     id: row.id,
     slug: row.slug,
@@ -4516,8 +4509,8 @@ function serializeProduct(row, usdt, stock2) {
     description: row.description,
     features: safeJsonParse(row.features, []),
     image: productImage(row.image, row.category),
-    stock: stock2,
-    available: stock2 > 0 && row.active === 1,
+    stock,
+    available: stock > 0 && row.active === 1,
     featured: row.featured === 1,
     delivery: row.delivery,
     deliveryNote: row.delivery_note
@@ -4625,12 +4618,12 @@ var init_public = __esm({
       ).bind(...params).all();
       const list = rows.results ?? [];
       const rate = usdtRate(c.env);
-      const stock2 = await stockContext(
+      const stock = await stockContext(
         c.env,
         list.map((row) => row.id)
       );
       return c.json({
-        products: list.map((row) => serializeProduct(row, rate, effectiveStock(row, stock2))),
+        products: list.map((row) => serializeProduct(row, rate, effectiveStock(row, stock))),
         count: list.length
       });
     });
@@ -4643,13 +4636,13 @@ var init_public = __esm({
       ).bind(row.category, row.id).all();
       const rate = usdtRate(c.env);
       const relatedRows = related.results ?? [];
-      const stock2 = await stockContext(
+      const stock = await stockContext(
         c.env,
         [row, ...relatedRows].map((item) => item.id)
       );
       return c.json({
-        product: serializeProduct(row, rate, effectiveStock(row, stock2)),
-        related: relatedRows.map((item) => serializeProduct(item, rate, effectiveStock(item, stock2)))
+        product: serializeProduct(row, rate, effectiveStock(row, stock)),
+        related: relatedRows.map((item) => serializeProduct(item, rate, effectiveStock(item, stock)))
       });
     });
     publicRoutes.post("/orders", async (c) => {
@@ -4677,7 +4670,7 @@ var init_public = __esm({
       const placeholders = ids.map(() => "?").join(",");
       const found = await c.env.DB.prepare(`SELECT * FROM products WHERE id IN (${placeholders}) AND active = 1`).bind(...ids).all();
       const productMap = new Map((found.results ?? []).map((p) => [p.id, p]));
-      const stock2 = await stockContext(c.env, ids);
+      const stock = await stockContext(c.env, ids);
       const lines = [];
       for (const raw2 of rawItems) {
         const id2 = String(raw2?.id ?? "");
@@ -4685,7 +4678,7 @@ var init_public = __esm({
         const qty = toInt(raw2?.qty, 1);
         if (!product) return c.json({ error: "One of the products is no longer available." }, 409);
         if (qty < 1 || qty > 10) return c.json({ error: "Quantity must be between 1 and 10." }, 400);
-        const available = effectiveStock(product, stock2);
+        const available = effectiveStock(product, stock);
         if (available < qty) {
           return c.json(
             {

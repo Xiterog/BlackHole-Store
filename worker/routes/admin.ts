@@ -427,16 +427,9 @@ adminRoutes.get('/inventory', async (c) => {
       .all<Record<string, unknown>>(),
     db
       .prepare(
-        `SELECT
-           (SELECT COUNT(*) FROM products) AS products,
-           (SELECT COALESCE(SUM(CASE
-             WHEN EXISTS (SELECT 1 FROM product_keys k WHERE k.product_id = p.id)
-               THEN (SELECT COUNT(*) FROM product_keys k WHERE k.product_id = p.id AND k.used = 0)
-             ELSE p.stock END), 0) FROM products p) AS available,
-           (SELECT COALESCE(SUM(oi.qty), 0) FROM order_items oi JOIN orders o ON o.id = oi.order_id
-             WHERE o.payment_status = 'paid') AS sold`,
+        'SELECT COUNT(*) AS products FROM products',
       )
-      .first<{ products: number; available: number; sold: number }>(),
+      .first<{ products: number }>(),
     db
       .prepare(
         `SELECT k.id AS item_id, k.secret, k.used, k.used_at, k.created_at, p.name AS product_name,
@@ -461,16 +454,16 @@ adminRoutes.get('/inventory', async (c) => {
       sold,
       stock: available,
       active: Number(row.active) === 1,
-      low: stock > 0 && stock <= 3,
-      outOfStock: stock <= 0,
+      low: available > 0 && available <= 3,
+      outOfStock: available <= 0,
     }
   })
 
   return c.json({
     summary: {
       products: totals?.products ?? list.length,
-      available: totals?.available ?? list.reduce((sum, item) => sum + item.available, 0),
-      sold: totals?.sold ?? list.reduce((sum, item) => sum + item.sold, 0),
+      available: list.reduce((sum, item) => sum + item.available, 0),
+      sold: list.reduce((sum, item) => sum + item.sold, 0),
       lowStock: list.filter((p) => p.low).length,
       outOfStock: list.filter((p) => p.outOfStock).length,
     },
