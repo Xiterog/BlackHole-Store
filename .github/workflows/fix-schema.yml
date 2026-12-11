@@ -1,0 +1,43 @@
+name: Fix schema init
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Move the user index out of the table batch
+        run: |
+          set -euo pipefail
+          node - <<'JS'
+          const fs = require('fs')
+          const p = 'worker/schema.ts'
+          let s = fs.readFileSync(p, 'utf8')
+          const line = "  `CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id)`,\n"
+          if (!s.includes(line)) throw new Error('index line missing')
+          s = s.replace(line, '')
+          const anchor = "  const stockInfo = await env.DB.prepare('PRAGMA table_info(product_keys)')"
+          if (!s.includes(anchor)) throw new Error('anchor missing')
+          s = s.replace(
+            anchor,
+            "  await env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_orders_user ON orders(user_id)').run()\n\n" + anchor,
+          )
+          fs.writeFileSync(p, s)
+          JS
+          grep -n "idx_orders_user" worker/schema.ts
+      - name: Build the API bundle
+        run: |
+          npm install --no-audit --no-fund
+          npm run build:api
+      - name: Commit
+        run: |
+          git config user.name "BlackHole MarketPlace"
+          git config user.email "noreply@blackhole.org"
+          git add -A
+          git commit -m "Create the orders user index after the column exists"
+          git push
