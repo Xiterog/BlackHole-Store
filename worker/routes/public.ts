@@ -12,7 +12,7 @@ import {
 import { initPayment, type GatewayId } from '../payments'
 import { createLitecoinQuote, lookupLitecoinTx } from '../litecoin'
 import { clientIp, hitRateLimit } from '../rate-limit'
-import { notifyOrderPlaced, safeNotify } from '../discord'
+import { notifyOrderPlaced, notifyPaymentClaim, safeNotify } from '../discord'
 import { cleanText, isValidEmail, normalizeEmail, nowIso, orderNumber, randomId, safeJsonParse, toInt } from '../util'
 
 export const publicRoutes = new Hono<{ Bindings: Env }>()
@@ -615,6 +615,22 @@ publicRoutes.post('/orders/:orderNumber/manual', async (c) => {
       stamp,
     ),
   ])
+
+  // The order is already saved, so a Discord outage must not fail this request.
+  await safeNotify(async () => {
+    const items = await findOrderItems(c.env, order.id)
+    return notifyPaymentClaim(c.env, {
+      orderNumber: order.order_number,
+      customerName: order.customer_name,
+      customerEmail: order.customer_email,
+      customerDiscord: order.customer_discord,
+      total: order.total,
+      paymentGateway: order.payment_gateway,
+      paymentStatus: order.payment_status,
+      reference,
+      items: items.map((item) => ({ name: item.name, qty: item.qty, lineTotal: item.line_total })),
+    })
+  })
 
   return c.json({ ok: true, reference, awaitingVerification: true })
 })

@@ -346,8 +346,9 @@ the limit. Nothing else in the app is affected.
 
 ### 8. Discord order alerts
 
-The store posts a message to Discord when a new order is placed, and a second message when the payment is
-verified and the order is delivered. Pick one connection:
+The store posts a message to Discord in three cases: a new order is placed, a buyer submits a bKash TrxID or a
+Litecoin txid and wants it checked, and a payment is verified and the order is delivered. All three use the same
+channel. Pick one connection:
 
 **Option A - bot (recommended)**
 
@@ -368,7 +369,7 @@ secrets), then redeploy. Open `/blackhole` -> **Overview**: the Discord alerts c
 *Webhook connected*. Press **Send test alert** to confirm the channel receives a message.
 
 If Discord is not configured, nothing is sent and checkout works as before. A Discord failure never blocks an
-order, a payment or a delivery.
+order, a payment claim or a delivery. A payment still reaches the dashboard even when the alert fails.
 
 ---
 

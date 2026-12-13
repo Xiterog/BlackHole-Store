@@ -2962,10 +2962,20 @@ async function postDiscord(env, embed, username) {
     return { ok: false, error: err.message || "Network error" };
   }
 }
+function itemsText(order2) {
+  return trim(
+    order2.items.map((item) => `${item.name} \xD7 ${item.qty} \u2014 ${money(item.lineTotal)}`).join("\n") || "\u2014"
+  );
+}
+function gatewayLabel(gateway) {
+  if (!gateway) return "\u2014";
+  if (gateway === "bkash") return "bKash";
+  if (gateway === "litecoin") return "Litecoin";
+  return gateway.replace(/_/g, " ");
+}
 function orderFields(order2) {
-  const items = order2.items.map((item) => `${item.name} \xD7 ${item.qty} \u2014 ${money(item.lineTotal)}`).join("\n");
   const fields = [
-    { name: "Items", value: trim(items || "\u2014"), inline: false },
+    { name: "Items", value: itemsText(order2), inline: false },
     { name: "Total", value: money(order2.total), inline: true },
     {
       name: "Payment",
@@ -3007,6 +3017,28 @@ ${order2.customerEmail}`,
   };
   return postDiscord(env, embed, env.APP_NAME || "BlackHole MarketPlace");
 }
+async function notifyPaymentClaim(env, order2) {
+  if (!discordStatus(env).configured) return { ok: false, skipped: true };
+  const fields = [
+    { name: "Method", value: gatewayLabel(order2.paymentGateway), inline: true },
+    { name: "Amount", value: money(order2.total), inline: true },
+    { name: "Reference submitted", value: trim(order2.reference || "\u2014", 200), inline: false },
+    { name: "Items", value: itemsText(order2), inline: false }
+  ];
+  if (order2.customerDiscord) {
+    fields.push({ name: "Discord user", value: trim(order2.customerDiscord, 200), inline: true });
+  }
+  const embed = {
+    title: "\u{1F4B8} Payment to check",
+    description: `**${order2.orderNumber}** \u2014 ${order2.customerName}
+${order2.customerEmail}`,
+    color: 16436245,
+    fields,
+    footer: { text: `${env.APP_NAME || "BlackHole MarketPlace"} \u2014 check the payment, then mark the order paid` },
+    timestamp: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  return postDiscord(env, embed, env.APP_NAME || "BlackHole MarketPlace");
+}
 async function notifyTest(env) {
   const status = discordStatus(env);
   if (!status.configured) {
@@ -3017,7 +3049,7 @@ async function notifyTest(env) {
   }
   const embed = {
     title: "\u{1F514} Test alert from your store",
-    description: "Discord alerts are connected. New orders and verified payments will appear in this channel.",
+    description: "Discord alerts are connected. New orders, submitted payment references and verified payments will appear in this channel.",
     color: 3900150,
     footer: { text: env.APP_NAME || "BlackHole MarketPlace" },
     timestamp: (/* @__PURE__ */ new Date()).toISOString()
@@ -5044,6 +5076,20 @@ var init_public = __esm({
           stamp
         )
       ]);
+      await safeNotify(async () => {
+        const items = await findOrderItems(c.env, order2.id);
+        return notifyPaymentClaim(c.env, {
+          orderNumber: order2.order_number,
+          customerName: order2.customer_name,
+          customerEmail: order2.customer_email,
+          customerDiscord: order2.customer_discord,
+          total: order2.total,
+          paymentGateway: order2.payment_gateway,
+          paymentStatus: order2.payment_status,
+          reference,
+          items: items.map((item) => ({ name: item.name, qty: item.qty, lineTotal: item.line_total }))
+        });
+      });
       return c.json({ ok: true, reference, awaitingVerification: true });
     });
     publicRoutes.get("/orders/track", async (c) => {

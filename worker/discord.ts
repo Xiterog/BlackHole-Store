@@ -2,8 +2,9 @@
  * Discord order alerts.
  *
  * A bot token + channel id, or a channel webhook URL, is enough. The store
- * posts one message when an order is placed and one when the payment is
- * verified. Nothing is sent when Discord is not configured.
+ * posts one message when an order is placed, one when the buyer submits a
+ * payment reference for review, and one when the payment is verified. Nothing
+ * is sent when Discord is not configured.
  */
 
 export interface DiscordOrderItem {
@@ -117,12 +118,22 @@ async function postDiscord(env: Env, embed: Embed, username: string): Promise<Di
   }
 }
 
+function itemsText(order: DiscordOrder): string {
+  return trim(
+    order.items.map((item) => `${item.name} × ${item.qty} — ${money(item.lineTotal)}`).join('\n') || '—',
+  )
+}
+
+function gatewayLabel(gateway: string | null | undefined): string {
+  if (!gateway) return '—'
+  if (gateway === 'bkash') return 'bKash'
+  if (gateway === 'litecoin') return 'Litecoin'
+  return gateway.replace(/_/g, ' ')
+}
+
 function orderFields(order: DiscordOrder): EmbedField[] {
-  const items = order.items
-    .map((item) => `${item.name} × ${item.qty} — ${money(item.lineTotal)}`)
-    .join('\n')
   const fields: EmbedField[] = [
-    { name: 'Items', value: trim(items || '—'), inline: false },
+    { name: 'Items', value: itemsText(order), inline: false },
     { name: 'Total', value: money(order.total), inline: true },
     {
       name: 'Payment',
@@ -167,6 +178,35 @@ export async function notifyOrderPaid(env: Env, order: DiscordOrder): Promise<Di
   return postDiscord(env, embed, env.APP_NAME || 'BlackHole MarketPlace')
 }
 
+/**
+ * The buyer sent money and submitted the TrxID or txid, so a person must check
+ * the bKash statement or the Litecoin wallet before the order is released.
+ */
+export async function notifyPaymentClaim(
+  env: Env,
+  order: DiscordOrder & { reference: string },
+): Promise<DiscordResult> {
+  if (!discordStatus(env).configured) return { ok: false, skipped: true }
+  const fields: EmbedField[] = [
+    { name: 'Method', value: gatewayLabel(order.paymentGateway), inline: true },
+    { name: 'Amount', value: money(order.total), inline: true },
+    { name: 'Reference submitted', value: trim(order.reference || '—', 200), inline: false },
+    { name: 'Items', value: itemsText(order), inline: false },
+  ]
+  if (order.customerDiscord) {
+    fields.push({ name: 'Discord user', value: trim(order.customerDiscord, 200), inline: true })
+  }
+  const embed: Embed = {
+    title: '💸 Payment to check',
+    description: `**${order.orderNumber}** — ${order.customerName}\n${order.customerEmail}`,
+    color: 0xfacc15,
+    fields,
+    footer: { text: `${env.APP_NAME || 'BlackHole MarketPlace'} — check the payment, then mark the order paid` },
+    timestamp: new Date().toISOString(),
+  }
+  return postDiscord(env, embed, env.APP_NAME || 'BlackHole MarketPlace')
+}
+
 /** Sent by the admin dashboard to prove the bot can reach the channel. */
 export async function notifyTest(env: Env): Promise<DiscordResult> {
   const status = discordStatus(env)
@@ -178,7 +218,8 @@ export async function notifyTest(env: Env): Promise<DiscordResult> {
   }
   const embed: Embed = {
     title: '🔔 Test alert from your store',
-    description: 'Discord alerts are connected. New orders and verified payments will appear in this channel.',
+    description:
+      'Discord alerts are connected. New orders, submitted payment references and verified payments will appear in this channel.',
     color: 0x3b82f6,
     footer: { text: env.APP_NAME || 'BlackHole MarketPlace' },
     timestamp: new Date().toISOString(),

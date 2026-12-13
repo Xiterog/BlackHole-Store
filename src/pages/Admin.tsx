@@ -1202,7 +1202,7 @@ function OverviewTab({
         <div className="row between" style={{ gap: '1rem' }}>
           <p className="small" style={{ maxWidth: '64ch', margin: 0 }}>
             {discord?.configured
-              ? 'New orders and verified payments post to your Discord channel.'
+              ? 'New orders, submitted payment references and verified payments post to your Discord channel.'
               : 'Set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID (or DISCORD_WEBHOOK_URL) to send new-order alerts to Discord.'}
           </p>
           <button
