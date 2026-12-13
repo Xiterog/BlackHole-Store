@@ -477,6 +477,7 @@ function Dashboard({ admin, onLogout }: { admin: { email: string }; onLogout: ()
             loading={loading}
             onOpenOrder={openOrder}
             onLoad={loadOverview}
+            notify={notify}
           />
         )}
 
@@ -1059,12 +1060,33 @@ function OverviewTab({
   loading,
   onOpenOrder,
   onLoad,
+  notify,
 }: {
   overview: AdminOverview | null
   loading: boolean
   onOpenOrder: (orderNumber: string) => void
   onLoad: () => void
+  notify: (message: string, type?: 'ok' | 'err') => void
 }) {
+  const [discord, setDiscord] = useState<{ configured: boolean; via: 'bot' | 'webhook' | null } | null>(null)
+  const [testing, setTesting] = useState(false)
+
+  useEffect(() => {
+    api.admin.discordStatus().then(setDiscord).catch(() => setDiscord(null))
+  }, [])
+
+  const sendDiscordTest = async () => {
+    setTesting(true)
+    try {
+      await api.admin.testDiscord()
+      notify('Test alert sent to Discord.')
+    } catch (err) {
+      notify((err as Error).message, 'err')
+    } finally {
+      setTesting(false)
+    }
+  }
+
   if (!overview) {
     return (
       <div className="panel">
@@ -1169,6 +1191,27 @@ function OverviewTab({
               </div>
             ))}
           </div>
+        </div>
+      </div>
+
+      <div className="panel" style={{ marginBottom: '1rem' }}>
+        <div className="panel__head">
+          <h2>Discord alerts</h2>
+          <span>{discord?.configured ? (discord.via === 'bot' ? 'Bot connected' : 'Webhook connected') : 'Not connected'}</span>
+        </div>
+        <div className="row between" style={{ gap: '1rem' }}>
+          <p className="small" style={{ maxWidth: '64ch', margin: 0 }}>
+            {discord?.configured
+              ? 'New orders and verified payments post to your Discord channel.'
+              : 'Set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID (or DISCORD_WEBHOOK_URL) to send new-order alerts to Discord.'}
+          </p>
+          <button
+            className="btn btn--outline btn--sm"
+            onClick={sendDiscordTest}
+            disabled={testing || !discord?.configured}
+          >
+            {testing ? 'Sending…' : 'Send test alert'}
+          </button>
         </div>
       </div>
 

@@ -17,6 +17,7 @@ import { gatewayAvailability } from '../payments'
 import { lookupLitecoinTx } from '../litecoin'
 import { cleanText, isValidEmail, normalizeEmail, nowIso, randomId, safeJsonParse, toInt } from '../util'
 import { clientIp, hitRateLimit } from '../rate-limit'
+import { discordConfigured, notifyTest } from '../discord'
 
 type AdminContext = { Bindings: Env; Variables: { admin: AdminRow } }
 
@@ -1011,6 +1012,20 @@ adminRoutes.post('/upload', async (c) => {
     httpMetadata: { contentType: file.type, cacheControl: 'public, max-age=31536000, immutable' },
   })
   return c.json({ ok: true, url: `/api/media/${key}` })
+})
+
+adminRoutes.get('/discord', async (c) => {
+  return c.json(discordConfigured(c.env))
+})
+
+adminRoutes.post('/discord/test', async (c) => {
+  const status = discordConfigured(c.env)
+  if (!status.configured) {
+    return c.json({ ok: false, error: 'Discord is not configured. Add DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID, or DISCORD_WEBHOOK_URL.' }, 400)
+  }
+  const result = await notifyTest(c.env)
+  if (!result.ok) return c.json({ ok: false, error: result.error ?? 'Discord did not accept the message.' }, 502)
+  return c.json({ ok: true, via: status.via })
 })
 
 adminRoutes.get('/email-outbox', async (c) => {

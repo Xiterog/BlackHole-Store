@@ -42,6 +42,18 @@ LTC_EXPLORER_API=https://litecoinspace.org/api
 RESEND_API_KEY=
 RESEND_FROM=BlackHole MarketPlace <orders@your-domain.example>
 
+# --- Discord order alerts (optional) ---------------------------------------
+# Pick one way to reach a channel:
+#  1. Bot: create an app at https://discord.com/developers/applications, add a
+#     Bot, copy the token, and invite the bot to your server with the
+#     "Send Messages" permission. Then right-click the channel (Developer Mode)
+#     and copy its id.
+#  2. Webhook: channel settings -> Integrations -> Webhooks -> New Webhook ->
+#     Copy Webhook URL.
+DISCORD_BOT_TOKEN=
+DISCORD_CHANNEL_ID=
+DISCORD_WEBHOOK_URL=
+
 # --- Admin access ----------------------------------------------------------
 # Recommended: set both. The admin account is created on first boot, before the
 # site is reachable, so nobody else can claim it.

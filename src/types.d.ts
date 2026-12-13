@@ -59,6 +59,9 @@ export interface Env {
   AAMARPAY_SANDBOX?: string
   RESEND_API_KEY?: string
   RESEND_FROM?: string
+  DISCORD_BOT_TOKEN?: string
+  DISCORD_CHANNEL_ID?: string
+  DISCORD_WEBHOOK_URL?: string
   LTC_ADDRESS?: string
   LTC_BDT_RATE?: string
   USDT_BDT_RATE?: string

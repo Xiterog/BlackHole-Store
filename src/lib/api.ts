@@ -275,6 +275,9 @@ export const api = {
       }),
     tickets: () => request<{ tickets: AdminTicket[] }>('/api/admin/support'),
     emails: () => request<{ emails: AdminEmail[] }>('/api/admin/email-outbox'),
+    discordStatus: () =>
+      request<{ configured: boolean; via: 'bot' | 'webhook' | null; channelId: boolean }>('/api/admin/discord'),
+    testDiscord: () => request<{ ok: boolean; via?: string }>('/api/admin/discord/test', { method: 'POST' }),
     updateTicket: (id: string, payload: { status?: string; reply?: string }) =>
       request<{ ok: boolean }>(`/api/admin/support/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
     coupons: () => request<{ coupons: AdminCoupon[] }>('/api/admin/coupons'),

@@ -2913,6 +2913,131 @@ var init_schema = __esm({
   }
 });
 
+// worker/discord.ts
+function discordStatus(env) {
+  const bot = Boolean(env.DISCORD_BOT_TOKEN && env.DISCORD_CHANNEL_ID);
+  if (bot) return { configured: true, via: "bot", channelId: true };
+  if (isWebhookUrl(env.DISCORD_WEBHOOK_URL)) return { configured: true, via: "webhook", channelId: false };
+  return { configured: false, via: null, channelId: false };
+}
+function discordConfigured(env) {
+  return discordStatus(env);
+}
+function isWebhookUrl(url) {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" && (parsed.hostname === "discord.com" || parsed.hostname === "discordapp.com" || parsed.hostname === "ptb.discord.com" || parsed.hostname === "canary.discord.com") && parsed.pathname.startsWith("/api/webhooks/");
+  } catch {
+    return false;
+  }
+}
+function money(value) {
+  return `\u09F3${Number(value || 0).toLocaleString("en-US")}`;
+}
+function trim(value, max = 1e3) {
+  return value.length > max ? `${value.slice(0, max - 1)}\u2026` : value;
+}
+async function postDiscord(env, embed, username) {
+  const status = discordStatus(env);
+  if (!status.configured) return { ok: false, skipped: true, error: "Discord is not configured" };
+  const payload = JSON.stringify({ username, embeds: [embed], allowed_mentions: { parse: [] } });
+  const endpoint = status.via === "bot" ? `https://discord.com/api/v10/channels/${encodeURIComponent(String(env.DISCORD_CHANNEL_ID))}/messages` : String(env.DISCORD_WEBHOOK_URL);
+  const headers = { "content-type": "application/json" };
+  if (status.via === "bot") headers.authorization = `Bot ${env.DISCORD_BOT_TOKEN}`;
+  try {
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: payload,
+      signal: AbortSignal.timeout(8e3)
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      const detail = text ? ` ${text.slice(0, 200)}` : "";
+      return { ok: false, error: `Discord HTTP ${res.status}.${detail}` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: err.message || "Network error" };
+  }
+}
+function orderFields(order2) {
+  const items = order2.items.map((item) => `${item.name} \xD7 ${item.qty} \u2014 ${money(item.lineTotal)}`).join("\n");
+  const fields = [
+    { name: "Items", value: trim(items || "\u2014"), inline: false },
+    { name: "Total", value: money(order2.total), inline: true },
+    {
+      name: "Payment",
+      value: order2.paymentGateway ? order2.paymentGateway.replace(/_/g, " ") : order2.paymentStatus ?? "unpaid",
+      inline: true
+    }
+  ];
+  if (order2.customerDiscord) {
+    fields.push({ name: "Discord user", value: trim(order2.customerDiscord, 200), inline: true });
+  }
+  if (order2.deliveredCount !== void 0) {
+    fields.push({ name: "Items delivered", value: String(order2.deliveredCount), inline: true });
+  }
+  return fields;
+}
+async function notifyOrderPlaced(env, order2) {
+  if (!discordStatus(env).configured) return { ok: false, skipped: true };
+  const embed = {
+    title: "\u{1F6D2} New order placed",
+    description: `**${order2.orderNumber}** \u2014 ${order2.customerName}
+${order2.customerEmail}`,
+    color: 16096779,
+    fields: orderFields(order2),
+    footer: { text: env.APP_NAME || "BlackHole MarketPlace" },
+    timestamp: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  return postDiscord(env, embed, env.APP_NAME || "BlackHole MarketPlace");
+}
+async function notifyOrderPaid(env, order2) {
+  if (!discordStatus(env).configured) return { ok: false, skipped: true };
+  const embed = {
+    title: "\u2705 Payment verified \u2014 order paid",
+    description: `**${order2.orderNumber}** \u2014 ${order2.customerName}
+${order2.customerEmail}`,
+    color: 2278750,
+    fields: orderFields(order2),
+    footer: { text: env.APP_NAME || "BlackHole MarketPlace" },
+    timestamp: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  return postDiscord(env, embed, env.APP_NAME || "BlackHole MarketPlace");
+}
+async function notifyTest(env) {
+  const status = discordStatus(env);
+  if (!status.configured) {
+    return {
+      ok: false,
+      error: "Discord is not configured. Set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID, or DISCORD_WEBHOOK_URL."
+    };
+  }
+  const embed = {
+    title: "\u{1F514} Test alert from your store",
+    description: "Discord alerts are connected. New orders and verified payments will appear in this channel.",
+    color: 3900150,
+    footer: { text: env.APP_NAME || "BlackHole MarketPlace" },
+    timestamp: (/* @__PURE__ */ new Date()).toISOString()
+  };
+  return postDiscord(env, embed, env.APP_NAME || "BlackHole MarketPlace");
+}
+async function safeNotify(fn) {
+  try {
+    const result = await fn();
+    if (!result.ok && !result.skipped) console.warn("discord notify failed", result.error);
+  } catch (err) {
+    console.warn("discord notify failed", err);
+  }
+}
+var init_discord = __esm({
+  "worker/discord.ts"() {
+    "use strict";
+  }
+});
+
 // worker/orders.ts
 async function findOrder(env, orderNumber2) {
   return env.DB.prepare("SELECT * FROM orders WHERE order_number = ?").bind(orderNumber2).first();
@@ -3134,6 +3259,24 @@ async function fulfilOrder(env, orderNumber2, input) {
   const updated = await findOrder(env, orderNumber2);
   const updatedItems = await findOrderItems(env, order2.id);
   if (input.origin) await sendConfirmation(env, updated, updatedItems, input.origin);
+  const deliveredCount = updatedItems.reduce((sum, item) => {
+    const codes = delivered.get(item.id);
+    return sum + (codes ? codes.length : 0);
+  }, 0);
+  await safeNotify(
+    () => notifyOrderPaid(env, {
+      orderNumber: updated.order_number,
+      customerName: updated.customer_name,
+      customerEmail: updated.customer_email,
+      customerDiscord: updated.customer_discord,
+      total: updated.total,
+      paymentGateway: updated.payment_gateway,
+      paymentStatus: updated.payment_status,
+      status: updated.status,
+      items: updatedItems.map((item) => ({ name: item.name, qty: item.qty, lineTotal: item.line_total })),
+      deliveredCount
+    })
+  );
   return { ok: true, order: updated };
 }
 async function releaseCoupon(env, code) {
@@ -3155,6 +3298,7 @@ var init_orders = __esm({
   "worker/orders.ts"() {
     "use strict";
     init_util();
+    init_discord();
   }
 });
 
@@ -3555,6 +3699,7 @@ var init_admin = __esm({
     init_litecoin();
     init_util();
     init_rate_limit();
+    init_discord();
     adminRoutes = new Hono3();
     CATEGORIES = ["accounts", "capes", "discord"];
     DELIVERY_TYPES = ["instant", "manual", "key"];
@@ -4321,6 +4466,18 @@ var init_admin = __esm({
       });
       return c.json({ ok: true, url: `/api/media/${key}` });
     });
+    adminRoutes.get("/discord", async (c) => {
+      return c.json(discordConfigured(c.env));
+    });
+    adminRoutes.post("/discord/test", async (c) => {
+      const status = discordConfigured(c.env);
+      if (!status.configured) {
+        return c.json({ ok: false, error: "Discord is not configured. Add DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID, or DISCORD_WEBHOOK_URL." }, 400);
+      }
+      const result = await notifyTest(c.env);
+      if (!result.ok) return c.json({ ok: false, error: result.error ?? "Discord did not accept the message." }, 502);
+      return c.json({ ok: true, via: status.via });
+    });
     adminRoutes.get("/email-outbox", async (c) => {
       const rows = await c.env.DB.prepare(
         "SELECT id, order_id, recipient, subject, status, error, created_at FROM email_outbox ORDER BY created_at DESC LIMIT 50"
@@ -4530,6 +4687,7 @@ var init_public = __esm({
     init_payments();
     init_litecoin();
     init_rate_limit();
+    init_discord();
     init_util();
     publicRoutes = new Hono3();
     MANUAL_CLAIM_LIMIT = 10;
@@ -4761,6 +4919,22 @@ var init_public = __esm({
         if (couponCode) await releaseCoupon(c.env, couponCode);
         throw err;
       }
+      await safeNotify(
+        () => notifyOrderPlaced(c.env, {
+          orderNumber: number,
+          customerName: name2,
+          customerEmail: email,
+          customerDiscord: discord || null,
+          total,
+          paymentGateway: gateway || null,
+          paymentStatus: "unpaid",
+          items: lines.map((line) => ({
+            name: line.product.name,
+            qty: line.qty,
+            lineTotal: line.product.price * line.qty
+          }))
+        })
+      );
       return c.json({
         orderNumber: number,
         token: accessToken,
@@ -6825,6 +6999,9 @@ function envFor() {
     AAMARPAY_SANDBOX: process.env.AAMARPAY_SANDBOX ?? "true",
     RESEND_API_KEY: process.env.RESEND_API_KEY ?? null,
     RESEND_FROM: process.env.RESEND_FROM ?? null,
+    DISCORD_BOT_TOKEN: process.env.DISCORD_BOT_TOKEN ?? null,
+    DISCORD_CHANNEL_ID: process.env.DISCORD_CHANNEL_ID ?? null,
+    DISCORD_WEBHOOK_URL: process.env.DISCORD_WEBHOOK_URL ?? null,
     ADMIN_EMAIL: process.env.ADMIN_EMAIL ?? null,
     ADMIN_PASSWORD: process.env.ADMIN_PASSWORD ?? null,
     ADMIN_SETUP_TOKEN: process.env.ADMIN_SETUP_TOKEN ?? null

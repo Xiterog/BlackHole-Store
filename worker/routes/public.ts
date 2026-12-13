@@ -12,6 +12,7 @@ import {
 import { initPayment, type GatewayId } from '../payments'
 import { createLitecoinQuote, lookupLitecoinTx } from '../litecoin'
 import { clientIp, hitRateLimit } from '../rate-limit'
+import { notifyOrderPlaced, safeNotify } from '../discord'
 import { cleanText, isValidEmail, normalizeEmail, nowIso, orderNumber, randomId, safeJsonParse, toInt } from '../util'
 
 export const publicRoutes = new Hono<{ Bindings: Env }>()
@@ -465,6 +466,24 @@ publicRoutes.post('/orders', async (c) => {
     if (couponCode) await releaseCoupon(c.env, couponCode)
     throw err
   }
+
+  // A Discord outage must never fail a checkout.
+  await safeNotify(() =>
+    notifyOrderPlaced(c.env, {
+      orderNumber: number,
+      customerName: name,
+      customerEmail: email,
+      customerDiscord: discord || null,
+      total,
+      paymentGateway: gateway || null,
+      paymentStatus: 'unpaid',
+      items: lines.map((line) => ({
+        name: line.product.name,
+        qty: line.qty,
+        lineTotal: line.product.price * line.qty,
+      })),
+    }),
+  )
 
   return c.json({
     orderNumber: number,

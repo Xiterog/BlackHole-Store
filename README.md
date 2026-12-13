@@ -344,6 +344,32 @@ That is the 10 ms CPU limit on the free plan, and the PBKDF2 login is the only r
 hash, so existing passwords keep working and the floor is 10,000), or move to Workers Paid ($5/month) and raise
 the limit. Nothing else in the app is affected.
 
+### 8. Discord order alerts
+
+The store posts a message to Discord when a new order is placed, and a second message when the payment is
+verified and the order is delivered. Pick one connection:
+
+**Option A - bot (recommended)**
+
+1. Open <https://discord.com/developers/applications> and press **New Application**.
+2. Open **Bot**, press **Reset Token**, and copy the token. This is `DISCORD_BOT_TOKEN`.
+3. Open **OAuth2 -> URL Generator**, tick `bot`, then tick the **Send Messages** permission. Open the generated
+   URL, pick your server, and approve.
+4. In Discord, enable **Settings -> Advanced -> Developer Mode**, right-click your orders channel, and choose
+   **Copy Channel ID**. This is `DISCORD_CHANNEL_ID`.
+
+**Option B - channel webhook (no bot)**
+
+1. In Discord, open the channel settings -> **Integrations** -> **Webhooks** -> **New Webhook**.
+2. Press **Copy Webhook URL**. This is `DISCORD_WEBHOOK_URL`.
+
+Set the values in the server environment (Vercel -> Settings -> Environment Variables, or Freebuff project
+secrets), then redeploy. Open `/blackhole` -> **Overview**: the Discord alerts card shows *Bot connected* or
+*Webhook connected*. Press **Send test alert** to confirm the channel receives a message.
+
+If Discord is not configured, nothing is sent and checkout works as before. A Discord failure never blocks an
+order, a payment or a delivery.
+
 ---
 
 ## Known limits

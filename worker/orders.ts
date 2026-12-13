@@ -1,4 +1,5 @@
 import { nowIso, randomId } from './util'
+import { notifyOrderPaid, safeNotify } from './discord'
 
 export interface OrderRow {
   id: string
@@ -335,6 +336,25 @@ export async function fulfilOrder(env: Env, orderNumber: string, input: FulfilIn
   const updated = (await findOrder(env, orderNumber))!
   const updatedItems = await findOrderItems(env, order.id)
   if (input.origin) await sendConfirmation(env, updated, updatedItems, input.origin)
+
+  const deliveredCount = updatedItems.reduce((sum, item) => {
+    const codes = delivered.get(item.id)
+    return sum + (codes ? codes.length : 0)
+  }, 0)
+  await safeNotify(() =>
+    notifyOrderPaid(env, {
+      orderNumber: updated.order_number,
+      customerName: updated.customer_name,
+      customerEmail: updated.customer_email,
+      customerDiscord: updated.customer_discord,
+      total: updated.total,
+      paymentGateway: updated.payment_gateway,
+      paymentStatus: updated.payment_status,
+      status: updated.status,
+      items: updatedItems.map((item) => ({ name: item.name, qty: item.qty, lineTotal: item.line_total })),
+      deliveredCount,
+    }),
+  )
   return { ok: true, order: updated }
 }
 
