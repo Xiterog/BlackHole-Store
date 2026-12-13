@@ -1,0 +1,28 @@
+name: Ship Litecoin auto payment
+on: workflow_dispatch
+permissions:
+  contents: write
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build patch
+        run: cat ship/ui1.patch ship/ui2.patch ship/ui3.patch > ship.patch
+      - name: Apply patch
+        run: git apply --unidiff-zero --whitespace=nowarn ship.patch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Build
+        run: npm ci && npm run build
+      - name: Commit and push
+        run: |
+          rm -rf ship ship.patch .github/workflows/ship-ltc-auto.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Check Litecoin payments automatically"
+          git push
