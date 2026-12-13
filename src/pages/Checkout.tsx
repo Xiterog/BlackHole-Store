@@ -11,7 +11,10 @@ import { ArrowRight, CartIcon, Lock, Shield } from '../components/Icons'
 type Gateway = 'bkash' | 'litecoin'
 
 export function CheckoutPage() {
-  useSEO('Checkout', 'Complete your BlackHole MarketPlace order with bKash or Litecoin, verified by our team before delivery.')
+  useSEO(
+    'Checkout',
+    'Complete your BlackHole MarketPlace order with bKash or Litecoin. Litecoin payments are verified automatically on the blockchain.',
+  )
 
   const { lines, subtotal, clear } = useCart()
   const { navigate } = useRouter()
@@ -253,7 +256,8 @@ export function CheckoutPage() {
                   <span className="pay-option__body">
                     <strong>Litecoin (LTC) — on-chain transfer</strong>
                     <span className="pay-option__desc">
-                      Send the exact LTC amount to our wallet address, then submit the transaction ID.
+                      Send the exact LTC amount to our wallet address, then submit the transaction ID. The order
+                      releases automatically once the transfer is confirmed.
                     </span>
                   </span>
                   <span className="pay-option__tag">{ltcReady ? 'Available' : 'Not configured'}</span>
@@ -274,9 +278,9 @@ export function CheckoutPage() {
               <div className="alert alert--info mt-2">
                 <Shield />
                 <span>
-                  Payments are manual: after placing the order you send the money yourself and submit the transaction
-                  ID. A person checks it against our bKash statement or Litecoin wallet before your order is released.
-                  No card details ever touch this site.
+                  You send the money yourself and submit the transaction ID. Litecoin payments are checked
+                  automatically on the blockchain and release as soon as the transfer is confirmed. bKash payments
+                  are checked by a person. No card details ever touch this site.
                 </span>
               </div>
             </div>
@@ -386,7 +390,7 @@ export function CheckoutPage() {
             <Lock /> bKash &amp; Litecoin only · no card data
           </div>
           <div className="secure-strip">
-            <Shield /> Checked by a person before delivery
+            <Shield /> Litecoin checked automatically · bKash checked by a person
           </div>
         </aside>
       </form>

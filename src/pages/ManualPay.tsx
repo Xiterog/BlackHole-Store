@@ -11,7 +11,7 @@ import { ArrowRight, Check, ClockIcon, Discord, Lock, Refresh, Shield } from '..
 export function ManualPayPage() {
   useSEO(
     'Complete your payment',
-    'Pay your BlackHole MarketPlace order by bKash or Litecoin, then submit the transaction ID for verification.',
+    'Pay your BlackHole MarketPlace order by bKash or Litecoin. Litecoin transfers are verified automatically on the blockchain.',
   )
 
   const { path } = useRouter()
@@ -26,7 +26,7 @@ export function ManualPayPage() {
   const [loadingQuote, setLoadingQuote] = useState(false)
   const [reference, setReference] = useState('')
   const [submitting, setSubmitting] = useState(false)
-  const [notice, setNotice] = useState<{ type: 'ok' | 'err'; message: string } | null>(null)
+  const [notice, setNotice] = useState<{ type: 'ok' | 'err' | 'wait'; message: string } | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
 
   const load = async () => {
@@ -83,18 +83,67 @@ export function ManualPayPage() {
     }
   }
 
+  // A submitted Litecoin txid is re-checked on-chain until the order releases,
+  // so the buyer can leave this page open and watch it settle.
+  useEffect(() => {
+    if (!order || !token) return
+    const txid = (order.paymentRef ?? '').trim()
+    if (
+      order.paymentGateway !== 'litecoin' ||
+      order.paymentStatus === 'paid' ||
+      !/^[0-9a-f]{64}$/i.test(txid)
+    ) {
+      return
+    }
+    let stopped = false
+    const check = async () => {
+      try {
+        const res = await api.checkLitecoin(order.orderNumber, token, txid)
+        if (!stopped && res.order) setOrder(res.order)
+      } catch {
+        // Still waiting for a confirmation, or the explorer is busy: retry.
+      }
+    }
+    const timer = setInterval(check, 25000)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, order?.paymentRef, token])
+
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
     if (!order || !token) return
     setSubmitting(true)
     setNotice(null)
+    const txid = reference.trim()
     try {
-      await api.submitManual(order.orderNumber, token, reference.trim())
+      if (order.paymentGateway === 'litecoin') {
+        try {
+          // The chain decides this, not the browser: a matching transfer with
+          // enough confirmations releases the order here and now.
+          await api.checkLitecoin(order.orderNumber, token, txid)
+          await load()
+          setNotice({
+            type: 'ok',
+            message: 'Payment confirmed on the Litecoin network. Your order is delivered — open it to see the details.',
+          })
+        } catch (err) {
+          // Not confirmed yet: keep the txid on the order so the team and this
+          // page can check it again, then show what the network said.
+          await api.submitManual(order.orderNumber, token, txid).catch(() => undefined)
+          await load()
+          setNotice({ type: 'wait', message: (err as Error).message })
+        }
+        return
+      }
+      await api.submitManual(order.orderNumber, token, txid)
       await load()
       setNotice({
         type: 'ok',
         message:
-          'Payment submitted. We check bKash and Litecoin transfers by hand, then release your order — usually within a few hours.',
+          'Payment submitted. We check bKash transfers by hand, then release your order — usually within a few hours.',
       })
     } catch (err) {
       setNotice({ type: 'err', message: (err as Error).message })
@@ -206,8 +255,8 @@ export function ManualPayPage() {
               · {quote.amount} LTC
             </>
           ) : null}
-          . Send the exact amount, then submit the transaction ID below. Nothing is released until a person checks
-          the transfer.
+          . Send the exact amount, then submit the transaction ID below. Litecoin transfers are checked on the
+          blockchain automatically; bKash transfers are checked by a person.
         </p>
       </div>
 
@@ -255,7 +304,8 @@ export function ManualPayPage() {
                     <Lock />
                     <span>
                       Send <b>Litecoin (LTC) only</b> — not BTC, not USDT and not BEP-20. Sending another asset to
-                      this address will lose the funds.
+                      this address will lose the funds. Your order releases automatically when the transfer gets
+                      enough confirmations.
                     </span>
                   </div>
                 </>
@@ -329,7 +379,7 @@ export function ManualPayPage() {
             <h2>Submit your transaction ID</h2>
             <p className="small" style={{ marginBottom: '0.8rem' }}>
               {isLitecoin
-                ? 'Paste the transaction ID (txid) from your wallet so we can match the transfer to this order.'
+                ? 'Paste the transaction ID (txid) from your wallet. We check the Litecoin network and release the order as soon as the transfer is confirmed.'
                 : 'Paste the TrxID from your bKash confirmation so we can match the transfer to this order.'}
             </p>
 
@@ -337,8 +387,10 @@ export function ManualPayPage() {
               <div className="alert alert--success mb-2">
                 <Check />
                 <span>
-                  We already have your reference <b className="mono">{order.paymentRef}</b>. It is awaiting
-                  verification. If you typed it wrong, submit the correct one below.
+                  We already have your reference <b className="mono">{order.paymentRef}</b>.{' '}
+                  {isLitecoin
+                    ? 'This page checks the Litecoin network every 25 seconds and releases the order when the transfer is confirmed. If you typed it wrong, submit the correct one below.'
+                    : 'It is awaiting verification. If you typed it wrong, submit the correct one below.'}
                 </span>
               </div>
             )}
@@ -364,7 +416,12 @@ export function ManualPayPage() {
               </div>
 
               {notice && (
-                <div className={`alert ${notice.type === 'err' ? 'alert--error' : 'alert--success'}`} role="status">
+                <div
+                  className={`alert ${
+                    notice.type === 'err' ? 'alert--error' : notice.type === 'wait' ? 'alert--info' : 'alert--success'
+                  }`}
+                  role="status"
+                >
                   <Shield />
                   <span>{notice.message}</span>
                 </div>
@@ -375,13 +432,15 @@ export function ManualPayPage() {
                 type="submit"
                 disabled={submitting || reference.trim().length < 6 || !canSubmit}
               >
-                {submitting ? 'Submitting…' : 'Submit for verification'} {!submitting && <ArrowRight />}
+                {submitting ? 'Checking…' : isLitecoin ? 'Check payment now' : 'Submit for verification'}{' '}
+                {!submitting && <ArrowRight />}
               </button>
             </form>
 
             <p className="small mt-2">
-              A person checks every transfer against our bKash statement or Litecoin wallet. Once it matches, your
-              order is marked paid and delivery is released.
+              {isLitecoin
+                ? 'The order releases automatically once the Litecoin network confirms the transfer. If it stays pending, support can check it by hand.'
+                : 'A person checks every bKash transfer against our statement. Once it matches, your order is marked paid and delivery is released.'}
             </p>
           </div>
         </div>
@@ -407,7 +466,8 @@ export function ManualPayPage() {
               <span>{isLitecoin ? 'Litecoin (LTC)' : 'bKash Send Money'}</span>
             </div>
             <div className="secure-strip mt-2">
-              <Shield /> Checked by a person, not the browser
+              <Shield />{' '}
+              {isLitecoin ? 'Checked on the Litecoin network, not the browser' : 'Checked by a person, not the browser'}
             </div>
           </div>
 
