@@ -1,0 +1,26 @@
+name: Ship Discord alerts
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Apply patch
+        run: cat p1.patch p2.patch > ship.patch && git apply --whitespace=nowarn ship.patch
+      - name: Build API bundle
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build:api
+      - name: Commit and push
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A worker src server .dev.vars.example README.md api/index.mjs
+          git commit -m "Add Discord order alerts"
+          git push
