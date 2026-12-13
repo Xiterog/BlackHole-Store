@@ -1,0 +1,309 @@
+diff --git a/worker/discord.ts b/worker/discord.ts
+new file mode 100644
+index 0000000..9f6bd00
+--- /dev/null
++++ b/worker/discord.ts
+@@ -0,0 +1,197 @@
++/**
++ * Discord order alerts.
++ *
++ * A bot token + channel id, or a channel webhook URL, is enough. The store
++ * posts one message when an order is placed and one when the payment is
++ * verified. Nothing is sent when Discord is not configured.
++ */
++
++export interface DiscordOrderItem {
++  name: string
++  qty: number
++  lineTotal: number
++}
++
++export interface DiscordOrder {
++  orderNumber: string
++  customerName: string
++  customerEmail: string
++  customerDiscord?: string | null
++  total: number
++  paymentGateway?: string | null
++  paymentStatus?: string
++  status?: string
++  items: DiscordOrderItem[]
++  deliveredCount?: number
++  origin?: string
++}
++
++export interface DiscordStatus {
++  configured: boolean
++  via: 'bot' | 'webhook' | null
++  channelId: boolean
++}
++
++export interface DiscordResult {
++  ok: boolean
++  skipped?: boolean
++  error?: string
++}
++
++interface EmbedField {
++  name: string
++  value: string
++  inline?: boolean
++}
++
++interface Embed {
++  title: string
++  description?: string
++  color: number
++  fields?: EmbedField[]
++  footer?: { text: string }
++  timestamp?: string
++}
++
++function discordStatus(env: Env): DiscordStatus {
++  const bot = Boolean(env.DISCORD_BOT_TOKEN && env.DISCORD_CHANNEL_ID)
++  if (bot) return { configured: true, via: 'bot', channelId: true }
++  if (isWebhookUrl(env.DISCORD_WEBHOOK_URL)) return { configured: true, via: 'webhook', channelId: false }
++  return { configured: false, via: null, channelId: false }
++}
++
++export function discordConfigured(env: Env): DiscordStatus {
++  return discordStatus(env)
++}
++
++/** Only a real Discord webhook URL is accepted, so a bad env value cannot post anywhere else. */
++function isWebhookUrl(url: string | undefined): boolean {
++  if (!url) return false
++  try {
++    const parsed = new URL(url)
++    return (
++      parsed.protocol === 'https:' &&
++      (parsed.hostname === 'discord.com' || parsed.hostname === 'discordapp.com' || parsed.hostname === 'ptb.discord.com' || parsed.hostname === 'canary.discord.com') &&
++      parsed.pathname.startsWith('/api/webhooks/')
++    )
++  } catch {
++    return false
++  }
++}
++
++function money(value: number): string {
++  return `৳${Number(value || 0).toLocaleString('en-US')}`
++}
++
++function trim(value: string, max = 1000): string {
++  return value.length > max ? `${value.slice(0, max - 1)}…` : value
++}
++
++async function postDiscord(env: Env, embed: Embed, username: string): Promise<DiscordResult> {
++  const status = discordStatus(env)
++  if (!status.configured) return { ok: false, skipped: true, error: 'Discord is not configured' }
++
++  const payload = JSON.stringify({ username, embeds: [embed], allowed_mentions: { parse: [] } })
++  const endpoint =
++    status.via === 'bot'
++      ? `https://discord.com/api/v10/channels/${encodeURIComponent(String(env.DISCORD_CHANNEL_ID))}/messages`
++      : String(env.DISCORD_WEBHOOK_URL)
++  const headers: Record<string, string> = { 'content-type': 'application/json' }
++  if (status.via === 'bot') headers.authorization = `Bot ${env.DISCORD_BOT_TOKEN}`
++
++  try {
++    const res = await fetch(endpoint, {
++      method: 'POST',
++      headers,
++      body: payload,
++      signal: AbortSignal.timeout(8000),
++    })
++    if (!res.ok) {
++      const text = await res.text().catch(() => '')
++      const detail = text ? ` ${text.slice(0, 200)}` : ''
++      return { ok: false, error: `Discord HTTP ${res.status}.${detail}` }
++    }
++    return { ok: true }
++  } catch (err) {
++    return { ok: false, error: (err as Error).message || 'Network error' }
++  }
++}
++
++function orderFields(order: DiscordOrder): EmbedField[] {
++  const items = order.items
++    .map((item) => `${item.name} × ${item.qty} — ${money(item.lineTotal)}`)
++    .join('\n')
++  const fields: EmbedField[] = [
++    { name: 'Items', value: trim(items || '—'), inline: false },
++    { name: 'Total', value: money(order.total), inline: true },
++    {
++      name: 'Payment',
++      value: order.paymentGateway ? order.paymentGateway.replace(/_/g, ' ') : order.paymentStatus ?? 'unpaid',
++      inline: true,
++    },
++  ]
++  if (order.customerDiscord) {
++    fields.push({ name: 'Discord user', value: trim(order.customerDiscord, 200), inline: true })
++  }
++  if (order.deliveredCount !== undefined) {
++    fields.push({ name: 'Items delivered', value: String(order.deliveredCount), inline: true })
++  }
++  return fields
++}
++
++/** New order placed, payment not verified yet. */
++export async function notifyOrderPlaced(env: Env, order: DiscordOrder): Promise<DiscordResult> {
++  if (!discordStatus(env).configured) return { ok: false, skipped: true }
++  const embed: Embed = {
++    title: '🛒 New order placed',
++    description: `**${order.orderNumber}** — ${order.customerName}\n${order.customerEmail}`,
++    color: 0xf59e0b,
++    fields: orderFields(order),
++    footer: { text: env.APP_NAME || 'BlackHole MarketPlace' },
++    timestamp: new Date().toISOString(),
++  }
++  return postDiscord(env, embed, env.APP_NAME || 'BlackHole MarketPlace')
++}
++
++/** Payment verified and the order is marked paid. */
++export async function notifyOrderPaid(env: Env, order: DiscordOrder): Promise<DiscordResult> {
++  if (!discordStatus(env).configured) return { ok: false, skipped: true }
++  const embed: Embed = {
++    title: '✅ Payment verified — order paid',
++    description: `**${order.orderNumber}** — ${order.customerName}\n${order.customerEmail}`,
++    color: 0x22c55e,
++    fields: orderFields(order),
++    footer: { text: env.APP_NAME || 'BlackHole MarketPlace' },
++    timestamp: new Date().toISOString(),
++  }
++  return postDiscord(env, embed, env.APP_NAME || 'BlackHole MarketPlace')
++}
++
++/** Sent by the admin dashboard to prove the bot can reach the channel. */
++export async function notifyTest(env: Env): Promise<DiscordResult> {
++  const status = discordStatus(env)
++  if (!status.configured) {
++    return {
++      ok: false,
++      error: 'Discord is not configured. Set DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID, or DISCORD_WEBHOOK_URL.',
++    }
++  }
++  const embed: Embed = {
++    title: '🔔 Test alert from your store',
++    description: 'Discord alerts are connected. New orders and verified payments will appear in this channel.',
++    color: 0x3b82f6,
++    footer: { text: env.APP_NAME || 'BlackHole MarketPlace' },
++    timestamp: new Date().toISOString(),
++  }
++  return postDiscord(env, embed, env.APP_NAME || 'BlackHole MarketPlace')
++}
++
++/** Never lets a Discord outage break checkout or fulfilment. */
++export async function safeNotify(fn: () => Promise<DiscordResult>): Promise<void> {
++  try {
++    const result = await fn()
++    if (!result.ok && !result.skipped) console.warn('discord notify failed', result.error)
++  } catch (err) {
++    console.warn('discord notify failed', err)
++  }
++}
+diff --git a/worker/orders.ts b/worker/orders.ts
+index 412c14c..d634638 100644
+--- a/worker/orders.ts
++++ b/worker/orders.ts
+@@ -1,4 +1,5 @@
+ import { nowIso, randomId } from './util'
++import { notifyOrderPaid, safeNotify } from './discord'
+ 
+ export interface OrderRow {
+   id: string
+@@ -335,6 +336,25 @@ export async function fulfilOrder(env: Env, orderNumber: string, input: FulfilIn
+   const updated = (await findOrder(env, orderNumber))!
+   const updatedItems = await findOrderItems(env, order.id)
+   if (input.origin) await sendConfirmation(env, updated, updatedItems, input.origin)
++
++  const deliveredCount = updatedItems.reduce((sum, item) => {
++    const codes = delivered.get(item.id)
++    return sum + (codes ? codes.length : 0)
++  }, 0)
++  await safeNotify(() =>
++    notifyOrderPaid(env, {
++      orderNumber: updated.order_number,
++      customerName: updated.customer_name,
++      customerEmail: updated.customer_email,
++      customerDiscord: updated.customer_discord,
++      total: updated.total,
++      paymentGateway: updated.payment_gateway,
++      paymentStatus: updated.payment_status,
++      status: updated.status,
++      items: updatedItems.map((item) => ({ name: item.name, qty: item.qty, lineTotal: item.line_total })),
++      deliveredCount,
++    }),
++  )
+   return { ok: true, order: updated }
+ }
+ 
+diff --git a/worker/routes/admin.ts b/worker/routes/admin.ts
+index cd04932..6d93126 100644
+--- a/worker/routes/admin.ts
++++ b/worker/routes/admin.ts
+@@ -17,6 +17,7 @@ import { gatewayAvailability } from '../payments'
+ import { lookupLitecoinTx } from '../litecoin'
+ import { cleanText, isValidEmail, normalizeEmail, nowIso, randomId, safeJsonParse, toInt } from '../util'
+ import { clientIp, hitRateLimit } from '../rate-limit'
++import { discordConfigured, notifyTest } from '../discord'
+ 
+ type AdminContext = { Bindings: Env; Variables: { admin: AdminRow } }
+ 
+@@ -1013,6 +1014,20 @@ adminRoutes.post('/upload', async (c) => {
+   return c.json({ ok: true, url: `/api/media/${key}` })
+ })
+ 
++adminRoutes.get('/discord', async (c) => {
++  return c.json(discordConfigured(c.env))
++})
++
++adminRoutes.post('/discord/test', async (c) => {
++  const status = discordConfigured(c.env)
++  if (!status.configured) {
++    return c.json({ ok: false, error: 'Discord is not configured. Add DISCORD_BOT_TOKEN and DISCORD_CHANNEL_ID, or DISCORD_WEBHOOK_URL.' }, 400)
++  }
++  const result = await notifyTest(c.env)
++  if (!result.ok) return c.json({ ok: false, error: result.error ?? 'Discord did not accept the message.' }, 502)
++  return c.json({ ok: true, via: status.via })
++})
++
+ adminRoutes.get('/email-outbox', async (c) => {
+   const rows = await c.env.DB.prepare(
+     'SELECT id, order_id, recipient, subject, status, error, created_at FROM email_outbox ORDER BY created_at DESC LIMIT 50',
+diff --git a/worker/routes/public.ts b/worker/routes/public.ts
+index 8b4fd3f..c7d43fb 100644
+--- a/worker/routes/public.ts
++++ b/worker/routes/public.ts
+@@ -12,6 +12,7 @@ import {
+ import { initPayment, type GatewayId } from '../payments'
+ import { createLitecoinQuote, lookupLitecoinTx } from '../litecoin'
+ import { clientIp, hitRateLimit } from '../rate-limit'
++import { notifyOrderPlaced, safeNotify } from '../discord'
+ import { cleanText, isValidEmail, normalizeEmail, nowIso, orderNumber, randomId, safeJsonParse, toInt } from '../util'
+ 
+ export const publicRoutes = new Hono<{ Bindings: Env }>()
+@@ -466,6 +467,24 @@ publicRoutes.post('/orders', async (c) => {
+     throw err
+   }
+ 
++  // A Discord outage must never fail a checkout.
++  await safeNotify(() =>
++    notifyOrderPlaced(c.env, {
++      orderNumber: number,
++      customerName: name,
++      customerEmail: email,
++      customerDiscord: discord || null,
++      total,
++      paymentGateway: gateway || null,
++      paymentStatus: 'unpaid',
++      items: lines.map((line) => ({
++        name: line.product.name,
++        qty: line.qty,
++        lineTotal: line.product.price * line.qty,
++      })),
++    }),
++  )
++
+   return c.json({
+     orderNumber: number,
+     token: accessToken,
