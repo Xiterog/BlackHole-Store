@@ -105,7 +105,7 @@ export function Nav() {
             </Link>
           ))}
           <Link to="/account" onClick={() => setOpen(false)}>
-            My account <span>↗</span>
+            Register/Login <span>↗</span>
           </Link>
           <a href={PROOF_URL} target="_blank" rel="noopener noreferrer">
             Sale Proof <span>Trustify ↗</span>

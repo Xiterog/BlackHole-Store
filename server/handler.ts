@@ -19,11 +19,12 @@ export const config = { runtime: 'nodejs' }
 const hasTurso = Boolean(process.env.TURSO_DATABASE_URL && process.env.TURSO_AUTH_TOKEN)
 
 function envFor(): any {
+  const db = hasTurso
+    ? adaptTurso(process.env.TURSO_DATABASE_URL!, process.env.TURSO_AUTH_TOKEN!)
+    : null
   return {
-    DB: hasTurso
-      ? adaptTurso(process.env.TURSO_DATABASE_URL, process.env.TURSO_AUTH_TOKEN)
-      : null,
-    FILES: mediaStore(null),
+    DB: db,
+    FILES: mediaStore(db),
     ASSETS: null,
     APP_NAME: process.env.APP_NAME ?? 'BlackHole MarketPlace',
     APP_ORIGIN: process.env.APP_ORIGIN ?? null,
