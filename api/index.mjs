@@ -3954,11 +3954,8 @@ var init_admin = __esm({
     });
     adminRoutes.delete("/products/:id", async (c) => {
       const id = c.req.param("id");
-      const used = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM order_items WHERE product_id = ?").bind(id).first();
-      if (used && used.n > 0) {
-        await c.env.DB.prepare("UPDATE products SET active = 0, updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
-        return c.json({ ok: true, mode: "archived" });
-      }
+      const product = await c.env.DB.prepare("SELECT id FROM products WHERE id = ?").bind(id).first();
+      if (!product) return c.json({ error: "Product not found." }, 404);
       await c.env.DB.batch([
         c.env.DB.prepare("DELETE FROM product_keys WHERE product_id = ?").bind(id),
         c.env.DB.prepare("DELETE FROM products WHERE id = ?").bind(id)
