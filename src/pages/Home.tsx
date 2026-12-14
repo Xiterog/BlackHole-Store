@@ -372,7 +372,7 @@ export function HomePage() {
                 <Discord style={{ width: 15, height: 15 }} /> Join Discord
               </a>
               <Link to="/support" className="btn btn--outline btn--sm">
-                Support form
+                Support page
               </Link>
               <span className="mono" style={{ fontSize: '0.52rem', opacity: 0.5, textAlign: 'center' }}>
                 Typically replies within the hour

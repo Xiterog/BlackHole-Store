@@ -3520,6 +3520,10 @@ function usdPerDollar(env) {
   const fixed = Number(env.USD_BDT_RATE ?? "");
   return Number.isFinite(fixed) && fixed > 0 ? fixed : USD_BDT_FALLBACK;
 }
+function usdtPerBdt(env) {
+  const rate = Number(env.USDT_BDT_RATE ?? "");
+  return Number.isFinite(rate) && rate > 0 ? rate : 130;
+}
 async function getLtcUsdRate(env) {
   const fixed = Number(env.LTC_USD_RATE);
   if (Number.isFinite(fixed) && fixed > 0) return fixed;
@@ -3552,6 +3556,8 @@ async function createLitecoinQuote(env, order2) {
       error: "Litecoin is not configured yet. Add a Litecoin wallet address (LTC_ADDRESS) to the server environment, then retry."
     };
   }
+  const usdtRate2 = usdtPerBdt(env);
+  const usdt = Math.round(order2.total / usdtRate2 * 100) / 100;
   if (order2.payment_gateway === "litecoin" && order2.crypto_amount && order2.crypto_address && order2.crypto_expires_at && new Date(order2.crypto_expires_at).getTime() > Date.now()) {
     return {
       quote: {
@@ -3559,7 +3565,9 @@ async function createLitecoinQuote(env, order2) {
         amount: order2.crypto_amount,
         amountLtc: Number(order2.crypto_amount),
         rate: Number(order2.crypto_rate ?? 0),
-        expiresAt: order2.crypto_expires_at
+        expiresAt: order2.crypto_expires_at,
+        usdt,
+        usdtRate: usdtRate2
       }
     };
   }
@@ -3585,7 +3593,9 @@ async function createLitecoinQuote(env, order2) {
       amount,
       amountLtc,
       rate,
-      expiresAt
+      expiresAt,
+      usdt,
+      usdtRate: usdtRate2
     }
   };
 }

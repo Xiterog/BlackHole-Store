@@ -348,6 +348,7 @@ export function ManualPayPage() {
             <>
               {' '}
               · {quote.amount} LTC
+              {quote.usdt ? ` (≈ ${quote.usdt} USDT)` : ''}
             </>
           ) : null}
           . Send the exact amount, then submit the transaction ID below. Litecoin transfers are checked on the
@@ -386,10 +387,22 @@ export function ManualPayPage() {
                     </div>
                   </div>
 
+                  {quote.usdt ? (
+                    <div className="crypto-line">
+                      <span>Same value in USDT</span>
+                      <b className="mono">≈ {quote.usdt} USDT</b>
+                    </div>
+                  ) : null}
                   <div className="crypto-line">
                     <span>Rate used</span>
                     <b className="mono">1 LTC = {money(quote.rate)}</b>
                   </div>
+                  {quote.usdtRate ? (
+                    <div className="crypto-line">
+                      <span>USDT price</span>
+                      <b className="mono">1 USDT = {money(quote.usdtRate)}</b>
+                    </div>
+                  ) : null}
                   <div className="crypto-line">
                     <span>Quote valid until</span>
                     <b>{formatDate(quote.expiresAt, true)}</b>

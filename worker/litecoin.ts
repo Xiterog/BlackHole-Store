@@ -16,12 +16,20 @@ export function litecoinConfigured(env: Env): boolean {
   return Boolean(env.LTC_ADDRESS)
 }
 
+/** BDT per 1 USDT, used only to show the same value in USDT. */
+function usdtPerBdt(env: Env): number {
+  const rate = Number(env.USDT_BDT_RATE ?? '')
+  return Number.isFinite(rate) && rate > 0 ? rate : 130
+}
+
 export interface LitecoinQuote {
   address: string
   amount: string
   amountLtc: number
   rate: number
   expiresAt: string
+  usdt: number
+  usdtRate: number
 }
 
 export interface LitecoinOrderRef {
@@ -90,6 +98,10 @@ export async function createLitecoinQuote(
     }
   }
 
+  // The same order value in USDT, for buyers who think in dollars. Display only.
+  const usdtRate = usdtPerBdt(env)
+  const usdt = Math.round((order.total / usdtRate) * 100) / 100
+
   // Never replace a quote that is still valid — the customer may already have
   // sent the displayed amount.
   if (
@@ -106,6 +118,8 @@ export async function createLitecoinQuote(
         amountLtc: Number(order.crypto_amount),
         rate: Number(order.crypto_rate ?? 0),
         expiresAt: order.crypto_expires_at,
+        usdt,
+        usdtRate,
       },
     }
   }
@@ -139,6 +153,8 @@ export async function createLitecoinQuote(
       amountLtc,
       rate,
       expiresAt,
+      usdt,
+      usdtRate,
     },
   }
 }

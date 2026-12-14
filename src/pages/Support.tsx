@@ -1,18 +1,16 @@
-import { useState } from 'react'
-import { api } from '../lib/api'
 import { DISCORD_URL } from '../lib/constants'
 import { Link } from '../lib/router'
 import { useSEO } from '../lib/seo'
-import { ArrowRight, Check, Discord, Mail, Lock } from '../components/Icons'
+import { ArrowRight, Check, Discord, Lock } from '../components/Icons'
 
 const FAQS = [
   {
     q: 'How fast is delivery?',
-    a: 'Capes and Nitro items appear on your order page as soon as we verify your payment. bKash and Litecoin transfers are checked by hand, so allow a few hours. Minecraft account handovers are scheduled with you directly on Discord, often the same day.',
+    a: 'Capes and Nitro items appear on your order page as soon as your payment is confirmed. bKash and Litecoin payments are checked automatically, usually in a minute or two. Minecraft account handovers are scheduled with you directly on Discord, often the same day.',
   },
   {
     q: 'Which payment methods can I use?',
-    a: 'bKash Send Money or Litecoin (LTC). Send the exact amount to the number or address shown at checkout, then submit the TrxID or txid. We check every transfer by hand before releasing the order. All prices are in BDT; there is no card entry anywhere.',
+    a: 'bKash or Litecoin (LTC). You pay on the secure bKash page, or send the exact LTC amount to the address shown at checkout. We check the payment on our side before releasing the order. All prices are in BDT; there is no card entry anywhere.',
   },
   {
     q: 'Do you need my Minecraft or Discord password?',
@@ -20,7 +18,7 @@ const FAQS = [
   },
   {
     q: 'What if the item does not work?',
-    a: 'Open a ticket with your order ID and a short description. Invalid Nitro links are replaced, cape files are re-issued, and account issues within 72 hours are covered by replacement or refund after review.',
+    a: 'Tell us in our Discord server with your order ID and a short description. Invalid Nitro links are replaced, cape files are re-issued, and account issues within 72 hours are covered by replacement or refund after review.',
   },
   {
     q: 'Can I get a custom cape?',
@@ -35,31 +33,8 @@ const FAQS = [
 export function SupportPage() {
   useSEO(
     'Support',
-    'Contact BlackHole MarketPlace support for order help, delivery issues, refunds and custom Minecraft or Discord requests.',
+    'Contact BlackHole MarketPlace support on Discord for order help, delivery issues, refunds and custom Minecraft or Discord requests.',
   )
-
-  const [name, setName] = useState('')
-  const [email, setEmail] = useState('')
-  const [orderNumber, setOrderNumber] = useState('')
-  const [subject, setSubject] = useState('')
-  const [message, setMessage] = useState('')
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [ticket, setTicket] = useState<string | null>(null)
-
-  const submit = async (event: React.FormEvent) => {
-    event.preventDefault()
-    setError(null)
-    setLoading(true)
-    try {
-      const res = await api.support({ name, email, subject, message, orderNumber })
-      setTicket(res.ticketNumber)
-    } catch (err) {
-      setError((err as Error).message)
-    } finally {
-      setLoading(false)
-    }
-  }
 
   return (
     <div className="container">
@@ -71,107 +46,35 @@ export function SupportPage() {
         </nav>
         <h1>Support &amp; requests</h1>
         <p>
-          Real people, real replies. Open a ticket here for anything order-related, or jump into Discord for custom
-          items and quick questions.
+          All support happens in our Discord server. Open a ticket there for anything order-related, or ask a quick
+          question in the chat.
         </p>
       </header>
 
       <div className="support-layout">
         <div>
-          {ticket ? (
-            <div className="support-card text-center">
-              <div className="state__glyph" style={{ margin: '0 auto 1rem' }}>
-                <Check />
-              </div>
-              <h2 style={{ fontSize: '1.8rem' }}>Request received</h2>
-              <p className="small mt-1">
-                Your ticket is <b className="mono">{ticket}</b>. Keep this number — we reply to the email you provided,
-                usually within a few hours.
-              </p>
-              <div className="row mt-2" style={{ justifyContent: 'center' }}>
-                <a href={DISCORD_URL} target="_blank" rel="noopener noreferrer" className="btn btn--accent btn--sm">
-                  <Discord style={{ width: 14, height: 14 }} /> Ask in Discord
-                </a>
-                <button className="btn btn--outline btn--sm" onClick={() => setTicket(null)}>
-                  Send another request
-                </button>
-              </div>
+          <div className="support-card">
+            <Discord style={{ width: 34, height: 34, color: 'var(--orange)' }} />
+            <h2 style={{ fontSize: '1.9rem', marginTop: '0.9rem' }}>Contact us on Discord</h2>
+            <p style={{ marginTop: '0.5rem' }}>
+              Order help, delivery issues, refunds and custom requests: join the server and open a ticket. A real
+              person answers.
+            </p>
+            <div className="row mt-2">
+              <a
+                href={DISCORD_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn--accent"
+              >
+                <Discord style={{ width: 16, height: 16 }} /> Join the Discord server
+              </a>
             </div>
-          ) : (
-            <form className="support-card stack stack-1" onSubmit={submit}>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="sup-name">Your name</label>
-                  <input
-                    id="sup-name"
-                    className="input"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Full name"
-                    required
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="sup-email">Email</label>
-                  <input
-                    id="sup-email"
-                    className="input"
-                    type="email"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="you@example.com"
-                    required
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="sup-subject">Subject</label>
-                  <input
-                    id="sup-subject"
-                    className="input"
-                    value={subject}
-                    onChange={(e) => setSubject(e.target.value)}
-                    placeholder="e.g. Nitro link not working"
-                    required
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="sup-order">Order ID (optional)</label>
-                  <input
-                    id="sup-order"
-                    className="input"
-                    value={orderNumber}
-                    onChange={(e) => setOrderNumber(e.target.value)}
-                    placeholder="BH-260101-123456"
-                  />
-                </div>
-                <div className="field span-2">
-                  <label htmlFor="sup-message">How can we help?</label>
-                  <textarea
-                    id="sup-message"
-                    className="textarea"
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Describe the issue, what you expected, and anything you have already tried."
-                    required
-                  />
-                </div>
-              </div>
-
-              {error && (
-                <div className="alert alert--error" role="alert">
-                  <Mail />
-                  <span>{error}</span>
-                </div>
-              )}
-
-              <button className="btn btn--accent" type="submit" disabled={loading}>
-                {loading ? 'Sending…' : 'Send request'} {!loading && <ArrowRight />}
-              </button>
-              <p className="form-hint">
-                Never include your account password in a support message. We will never ask for it.
-              </p>
-            </form>
-          )}
+            <p className="small mt-2">
+              Server link: <a href={DISCORD_URL} target="_blank" rel="noopener noreferrer" className="mono">{DISCORD_URL}</a>
+            </p>
+            <p className="form-hint">Never include your account password in a message. We will never ask for it.</p>
+          </div>
 
           <section className="section" style={{ paddingBottom: 0 }}>
             <div className="section-head">
@@ -212,7 +115,7 @@ export function SupportPage() {
           </div>
 
           <div className="support-note">
-            <Mail />
+            <ArrowRight />
             <div>
               <b>Support hours</b>
               <p>Most days 10:00–02:00 (BST). Tickets left overnight are answered the next morning.</p>

@@ -74,6 +74,8 @@ export interface LitecoinQuote {
   amount: string
   rate: number
   expiresAt: string
+  usdt?: number
+  usdtRate?: number
 }
 
 export class ApiError extends Error {
