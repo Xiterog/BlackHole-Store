@@ -34,6 +34,13 @@ export function ManualPayPage() {
     const query = new URLSearchParams(path.split('?')[1] ?? '')
     return query.get('invoice_id') ?? ''
   })
+  // Droplo comes back with this flag when the buyer closes the payment page
+  // without paying.
+  const [cancelled, setCancelled] = useState(false)
+  useEffect(() => {
+    const query = new URLSearchParams(path.split('?')[1] ?? '')
+    setCancelled(query.get('cancelled') === '1')
+  }, [path])
 
   const load = async () => {
     if (!orderNumber || !token) {
@@ -121,14 +128,16 @@ export function ManualPayPage() {
   }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, order?.litecoin, token])
 
   // bKash automatic payment: ask the server to check the Droplo invoice now,
-  // then keep checking while the buyer waits on this page.
+  // then keep checking while the buyer waits on this page. The invoice id can
+  // come from the link or from the order, so a pending payment stays checkable.
+  const activeInvoiceId = invoiceId || order?.paymentInvoiceId || ''
   useEffect(() => {
-    if (!order || !token || !invoiceId || !config?.payments.bkashAuto) return
+    if (!order || !token || !activeInvoiceId || !config?.payments.bkashAuto) return
     if (order.paymentGateway !== 'bkash' || order.paymentStatus === 'paid') return
     let stopped = false
     const check = async () => {
       try {
-        const res = await api.checkBkash(order.orderNumber, token, invoiceId)
+        const res = await api.checkBkash(order.orderNumber, token, activeInvoiceId)
         if (stopped) return
         if (res.order?.paymentStatus === 'paid' || res.paid) {
           setOrder(res.order ?? order)
@@ -145,13 +154,13 @@ export function ManualPayPage() {
       clearInterval(timer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, invoiceId, token, config?.payments.bkashAuto])
+  }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, activeInvoiceId, token, config?.payments.bkashAuto])
 
   const checkBkashNow = async () => {
-    if (!order || !token || !invoiceId) return
+    if (!order || !token) return
     setCheckingBkash(true)
     try {
-      const res = await api.checkBkash(order.orderNumber, token, invoiceId)
+      const res = await api.checkBkash(order.orderNumber, token, activeInvoiceId)
       await load()
       setNotice(
         res.order?.paymentStatus === 'paid' || res.paid
@@ -159,7 +168,11 @@ export function ManualPayPage() {
           : { type: 'wait', message: 'bKash has not confirmed this payment yet. This page checks again every 20 seconds.' },
       )
     } catch (err) {
-      setNotice({ type: 'wait', message: (err as Error).message })
+      const apiErr = err as Error & { data?: Record<string, unknown> }
+      setNotice({
+        type: apiErr.data?.notStarted ? 'err' : 'wait',
+        message: apiErr.message,
+      })
     } finally {
       setCheckingBkash(false)
     }
@@ -287,6 +300,7 @@ export function ManualPayPage() {
   }
 
   const isLitecoin = method === 'litecoin'
+  const bkashPaymentStarted = Boolean(invoiceId || order.paymentInvoiceId)
   const quote = order.litecoin
   const bkashNumber = config?.payments.bkashNumber ?? ''
   const canSubmit = !isLitecoin || Boolean(quote)
@@ -410,14 +424,32 @@ export function ManualPayPage() {
                 {config?.payments.bkashAuto && (
                   <div className="crypto-line">
                     <span>Status</span>
-                    <b>{invoiceId ? 'Waiting for bKash to confirm this payment…' : 'Opening the secure bKash page'}</b>
+                    <b>
+                      {bkashPaymentStarted
+                        ? 'Waiting for bKash to confirm this payment…'
+                        : 'Payment was not started'}
+                    </b>
                   </div>
                 )}
-                {config?.payments.bkashAuto && invoiceId && (
+                {config?.payments.bkashAuto && (
                   <div className="row mt-1">
-                    <button className="mini-btn" onClick={checkBkashNow} disabled={checkingBkash}>
+                    <button
+                      className="mini-btn"
+                      onClick={checkBkashNow}
+                      disabled={checkingBkash || !bkashPaymentStarted}
+                    >
                       {checkingBkash ? 'Checking…' : 'Check payment now'}
                     </button>
+                  </div>
+                )}
+                {config?.payments.bkashAuto && !bkashPaymentStarted && (
+                  <div className="alert alert--info mt-2">
+                    <ClockIcon />
+                    <span>
+                      {cancelled
+                        ? 'You closed the bKash payment page, so no payment was started. This order is still unpaid. Send the money to our number by hand below, or contact support to start a new bKash payment.'
+                        : 'No bKash payment was started for this order. Send the money to our number by hand below, or contact support to start a bKash payment.'}
+                    </span>
                   </div>
                 )}
                 <div className="crypto-line">

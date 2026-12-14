@@ -99,6 +99,12 @@ webhookRoutes.post('/droplo', async (c) => {
   const order = await findOrder(c.env, payment.orderNumber)
   if (!order) return c.text('Unknown order', 400)
 
+  if (!order.payment_invoice_id) {
+    await c.env.DB.prepare('UPDATE orders SET payment_invoice_id = ?, updated_at = ? WHERE id = ?')
+      .bind(invoiceId, nowIso(), order.id)
+      .run()
+  }
+
   await fulfilOrder(c.env, order.order_number, {
     gateway: 'bkash',
     amount: payment.amount ?? 0,

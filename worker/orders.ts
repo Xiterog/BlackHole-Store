@@ -16,6 +16,7 @@ export interface OrderRow {
   payment_gateway: string | null
   payment_method: string | null
   payment_ref: string | null
+  payment_invoice_id: string | null
   coupon_code: string | null
   discount: number
   crypto_amount: string | null
@@ -73,6 +74,7 @@ export function publicOrder(order: OrderRow, items: OrderItemRow[], revealDelive
     paymentGateway: order.payment_gateway,
     paymentMethod: order.payment_method,
     paymentRef: order.payment_ref,
+    paymentInvoiceId: order.payment_invoice_id ?? null,
     litecoin:
       order.payment_gateway === 'litecoin' && order.crypto_amount && order.crypto_address
         ? {

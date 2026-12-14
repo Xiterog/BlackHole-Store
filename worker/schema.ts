@@ -59,6 +59,7 @@ const SCHEMA_STATEMENTS = [
      payment_gateway TEXT,
      payment_method TEXT,
      payment_ref TEXT,
+     payment_invoice_id TEXT,
      crypto_amount TEXT,
      crypto_rate TEXT,
      crypto_address TEXT,
@@ -210,6 +211,7 @@ async function ensureColumns(env: Env) {
     ['crypto_expires_at', 'TEXT'],
     ['coupon_code', 'TEXT'],
     ['discount', 'INTEGER NOT NULL DEFAULT 0'],
+    ['payment_invoice_id', 'TEXT'],
   ]
   for (const [name, type] of wanted) {
     if (!existing.has(name)) await env.DB.exec(`ALTER TABLE orders ADD COLUMN ${name} ${type}`)

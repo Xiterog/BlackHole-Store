@@ -72,25 +72,41 @@ export interface DroploOrder {
  * Creates a payment page and returns its URL. Never throws: a failure here must
  * leave the order on the manual bKash path, not break the checkout.
  */
+/** Finds the Droplo invoice id in the answer, or in the payment page URL. */
+function invoiceIdOf(data: Record<string, unknown>, paymentUrl: string): string | undefined {
+  const clean = (value: unknown) =>
+    String(value ?? '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 128) || undefined
+  const direct = clean(data.invoice_id ?? data.invoiceId ?? data.invoice)
+  if (direct) return direct
+  try {
+    const query = new URL(paymentUrl).searchParams
+    return clean(query.get('invoice_id') ?? query.get('invoiceId') ?? query.get('invoice'))
+  } catch {
+    return undefined
+  }
+}
+
 export async function createDroploCharge(
   env: Env,
   order: DroploOrder,
   returnUrl: string,
-): Promise<{ paymentUrl?: string; error?: string }> {
+): Promise<{ paymentUrl?: string; invoiceId?: string; error?: string }> {
   const result = await api(env, 'checkout-v2', {
     full_name: order.customer_name || 'Customer',
     email: order.customer_email,
     amount: String(Math.round(order.total)),
     metadata: { order_id: order.order_number, order_number: order.order_number },
     redirect_url: returnUrl,
-    cancel_url: returnUrl,
+    // A cancelled payment comes back with this flag, so the page can say that
+    // no payment was started instead of waiting for one.
+    cancel_url: `${returnUrl}&cancelled=1`,
     webhook_url: `${new URL(returnUrl).origin}/api/webhooks/droplo`,
     return_type: 'GET',
   })
   if (result.error || !result.data) return { error: result.error ?? 'The bKash payment page could not be created.' }
   const url = String(result.data.payment_url ?? '')
   if (!url) return { error: 'The bKash payment service did not return a payment page.' }
-  return { paymentUrl: url }
+  return { paymentUrl: url, invoiceId: invoiceIdOf(result.data, url) }
 }
 
 export interface DroploPayment {

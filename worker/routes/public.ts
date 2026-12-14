@@ -500,8 +500,13 @@ publicRoutes.post('/orders', async (c) => {
     )
     if (charge.paymentUrl) {
       redirectUrl = charge.paymentUrl
-      await c.env.DB.prepare("UPDATE orders SET payment_method = 'droplo', updated_at = ? WHERE id = ?")
-        .bind(nowIso(), id)
+      // Keep the invoice id on the order: a payment that is still pending can
+      // be checked again later, even when the buyer reopens this page without
+      // the invoice id in the link.
+      await c.env.DB.prepare(
+        "UPDATE orders SET payment_method = 'droplo', payment_invoice_id = ?, updated_at = ? WHERE id = ?",
+      )
+        .bind(charge.invoiceId ?? null, nowIso(), id)
         .run()
     }
   }
@@ -808,8 +813,22 @@ publicRoutes.post('/orders/:orderNumber/bkash-check', async (c) => {
     return c.json({ error: 'Too many payment checks from this connection. Please wait a minute.' }, 429)
   }
 
-  const invoiceId = cleanText(body.invoice_id, 128)
-  if (!invoiceId) return c.json({ error: 'Missing payment invoice id.' }, 400)
+  // The link from Droplo carries the invoice id. When it is missing, the id
+  // saved on the order is used, so a pending payment can be checked again.
+  const invoiceId = cleanText(body.invoice_id, 128) || cleanText(order.payment_invoice_id, 128)
+  if (!invoiceId) {
+    return c.json(
+      { error: 'No bKash payment was started for this order.', notStarted: true },
+      409,
+    )
+  }
+  if (order.payment_invoice_id !== invoiceId) {
+    await c.env.DB.prepare(
+      "UPDATE orders SET payment_invoice_id = ?, updated_at = ? WHERE id = ? AND (payment_invoice_id IS NULL OR payment_invoice_id = '')",
+    )
+      .bind(invoiceId, nowIso(), order.id)
+      .run()
+  }
 
   const payment = await verifyDroploPayment(c.env, invoiceId)
   if ('error' in payment) return c.json({ error: payment.error, pending: true }, 502)

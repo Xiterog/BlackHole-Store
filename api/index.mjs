@@ -2628,7 +2628,8 @@ async function ensureColumns(env) {
     ["crypto_address", "TEXT"],
     ["crypto_expires_at", "TEXT"],
     ["coupon_code", "TEXT"],
-    ["discount", "INTEGER NOT NULL DEFAULT 0"]
+    ["discount", "INTEGER NOT NULL DEFAULT 0"],
+    ["payment_invoice_id", "TEXT"]
   ];
   for (const [name2, type] of wanted) {
     if (!existing.has(name2)) await env.DB.exec(`ALTER TABLE orders ADD COLUMN ${name2} ${type}`);
@@ -2794,6 +2795,7 @@ var init_schema = __esm({
      payment_gateway TEXT,
      payment_method TEXT,
      payment_ref TEXT,
+     payment_invoice_id TEXT,
      crypto_amount TEXT,
      crypto_rate TEXT,
      crypto_address TEXT,
@@ -3097,6 +3099,7 @@ function publicOrder(order2, items, revealDelivery) {
     paymentGateway: order2.payment_gateway,
     paymentMethod: order2.payment_method,
     paymentRef: order2.payment_ref,
+    paymentInvoiceId: order2.payment_invoice_id ?? null,
     litecoin: order2.payment_gateway === "litecoin" && order2.crypto_amount && order2.crypto_address ? {
       address: order2.crypto_address,
       amount: order2.crypto_amount,
@@ -4620,6 +4623,17 @@ async function api(env, endpoint, body) {
   }
   return { data };
 }
+function invoiceIdOf(data, paymentUrl) {
+  const clean = (value) => String(value ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 128) || void 0;
+  const direct = clean(data.invoice_id ?? data.invoiceId ?? data.invoice);
+  if (direct) return direct;
+  try {
+    const query = new URL(paymentUrl).searchParams;
+    return clean(query.get("invoice_id") ?? query.get("invoiceId") ?? query.get("invoice"));
+  } catch {
+    return void 0;
+  }
+}
 async function createDroploCharge(env, order2, returnUrl) {
   const result = await api(env, "checkout-v2", {
     full_name: order2.customer_name || "Customer",
@@ -4627,14 +4641,16 @@ async function createDroploCharge(env, order2, returnUrl) {
     amount: String(Math.round(order2.total)),
     metadata: { order_id: order2.order_number, order_number: order2.order_number },
     redirect_url: returnUrl,
-    cancel_url: returnUrl,
+    // A cancelled payment comes back with this flag, so the page can say that
+    // no payment was started instead of waiting for one.
+    cancel_url: `${returnUrl}&cancelled=1`,
     webhook_url: `${new URL(returnUrl).origin}/api/webhooks/droplo`,
     return_type: "GET"
   });
   if (result.error || !result.data) return { error: result.error ?? "The bKash payment page could not be created." };
   const url = String(result.data.payment_url ?? "");
   if (!url) return { error: "The bKash payment service did not return a payment page." };
-  return { paymentUrl: url };
+  return { paymentUrl: url, invoiceId: invoiceIdOf(result.data, url) };
 }
 async function verifyDroploPayment(env, invoiceId) {
   const id = String(invoiceId ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 128);
@@ -5121,7 +5137,9 @@ var init_public = __esm({
         );
         if (charge.paymentUrl) {
           redirectUrl = charge.paymentUrl;
-          await c.env.DB.prepare("UPDATE orders SET payment_method = 'droplo', updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
+          await c.env.DB.prepare(
+            "UPDATE orders SET payment_method = 'droplo', payment_invoice_id = ?, updated_at = ? WHERE id = ?"
+          ).bind(charge.invoiceId ?? null, nowIso(), id).run();
         }
       }
       return c.json({
@@ -5371,8 +5389,18 @@ var init_public = __esm({
       if (limiter.limited) {
         return c.json({ error: "Too many payment checks from this connection. Please wait a minute." }, 429);
       }
-      const invoiceId = cleanText(body.invoice_id, 128);
-      if (!invoiceId) return c.json({ error: "Missing payment invoice id." }, 400);
+      const invoiceId = cleanText(body.invoice_id, 128) || cleanText(order2.payment_invoice_id, 128);
+      if (!invoiceId) {
+        return c.json(
+          { error: "No bKash payment was started for this order.", notStarted: true },
+          409
+        );
+      }
+      if (order2.payment_invoice_id !== invoiceId) {
+        await c.env.DB.prepare(
+          "UPDATE orders SET payment_invoice_id = ?, updated_at = ? WHERE id = ? AND (payment_invoice_id IS NULL OR payment_invoice_id = '')"
+        ).bind(invoiceId, nowIso(), order2.id).run();
+      }
       const payment = await verifyDroploPayment(c.env, invoiceId);
       if ("error" in payment) return c.json({ error: payment.error, pending: true }, 502);
       if (payment.status !== "COMPLETED") {
@@ -5510,6 +5538,9 @@ var init_webhooks = __esm({
       if (!payment.orderNumber) return c.text("Missing order reference", 400);
       const order2 = await findOrder(c.env, payment.orderNumber);
       if (!order2) return c.text("Unknown order", 400);
+      if (!order2.payment_invoice_id) {
+        await c.env.DB.prepare("UPDATE orders SET payment_invoice_id = ?, updated_at = ? WHERE id = ?").bind(invoiceId, nowIso(), order2.id).run();
+      }
       await fulfilOrder(c.env, order2.order_number, {
         gateway: "bkash",
         amount: payment.amount ?? 0,

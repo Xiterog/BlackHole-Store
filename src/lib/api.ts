@@ -41,6 +41,7 @@ export interface Order {
   paymentGateway: string | null
   paymentMethod: string | null
   paymentRef: string | null
+  paymentInvoiceId: string | null
   litecoin: LitecoinQuote | null
   paidAt: string | null
   createdAt: string
