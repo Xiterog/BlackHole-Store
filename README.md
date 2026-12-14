@@ -20,7 +20,7 @@ without adding a fourth colour.
 | API | Hono on Cloudflare Workers (`worker/index.ts`) |
 | Database | Cloudflare D1 (`DB` binding), schema + seed created on first boot |
 | Media | Cloudflare R2 (`FILES` binding) for admin image uploads |
-| Payments | Manual bKash Send Money and Litecoin, with admin verification before delivery (gateway code for SSLCommerz/aamarPay remains available but is off by default) |
+| Payments | Automatic bKash through Droplo Pay, automatic Litecoin detection on-chain, and a manual TrxID/txid fallback for both (gateway code for SSLCommerz/aamarPay remains available but is off by default) |
 | Auth | Admin email + PBKDF2-SHA256 password hash, HMAC-signed HTTP-only session cookie |
 
 No secrets live in the frontend bundle. The browser never decides that a payment succeeded.
@@ -74,9 +74,13 @@ Worker secrets in production. `.dev.vars` is git-ignored.
 | `SSLCOMMERZ_SANDBOX` | `true` (default) uses the sandbox host |
 | `AAMARPAY_STORE_ID` / `AAMARPAY_SIGNATURE_KEY` | aamarPay merchant credentials |
 | `AAMARPAY_SANDBOX` | `true` (default) uses the sandbox host |
-| `BKASH_NUMBER` | bKash Send Money number shown at checkout (public receiving detail) |
+| `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | Database for the Vercel function (`server/handler.ts`). Required in production; the Worker uses the D1 `DB` binding instead |
+| `BKASH_NUMBER` | bKash Send Money number shown at checkout, and the fallback when the gateway is down (public receiving detail) |
+| `DROPLO_API_KEY` | Droplo Pay API key. Turns on automatic bKash payment; without it the store stays on manual bKash |
+| `DROPLO_BASE_URL` | Droplo Pay API base, default `https://blackhole.droplo.online` |
 | `LTC_ADDRESS` | Your Litecoin wallet address; enables the Litecoin option (public receiving detail) |
-| `LTC_BDT_RATE` | Fixed BDT per LTC; set in `wrangler.toml` so the quote never swings between visits (falls back to CoinGecko with a 5 min cache when empty). Refresh the snapshot when the market moves |
+| `USD_BDT_RATE` | BDT per US dollar, default `134`. Litecoin pricing counts ৳134 as $1 |
+| `LTC_USD_RATE` | Optional fixed USD price of 1 LTC. When empty, the live CoinGecko price is used with a 5 minute cache |
 | `USDT_BDT_RATE` | BDT per USDT for the approximate USDT display price. Display only — checkout always charges BDT |
 | `LTC_CONFIRMATIONS` | On-chain confirmations required, default `1` (~2.5 min) |
 | `LTC_EXPLORER_API` | Explorer API override, default `https://litecoinspace.org/api` |
@@ -85,8 +89,8 @@ Worker secrets in production. `.dev.vars` is git-ignored.
 | `ADMIN_SETUP_TOKEN` | Alternative to the bootstrap: the one-time `/blackhole` setup form requires this token |
 | `SUPPORT_EMAIL` | Support address shown by the storefront API (optional) |
 
-Checkout stays enabled in the UI, but the server refuses to start a payment until `BKASH_NUMBER` or
-`LTC_ADDRESS` is set, and shows a precise message instead of faking success.
+Automatic bKash needs `DROPLO_API_KEY`. Automatic Litecoin needs `LTC_ADDRESS`. Checkout stays enabled without them,
+but the server refuses to start that payment and shows a precise message instead of faking success.
 
 ### Optional merchant-gateway callbacks
 
@@ -96,28 +100,42 @@ merchant panel (replace with your deployed origin):
 - SSLCommerz IPN: `https://<origin>/api/webhooks/sslcommerz`
 - aamarPay IPN: `https://<origin>/api/webhooks/aamarpay`
 
-How manual verification works:
+Droplo needs no panel work for basic use: every payment page the store creates already carries the webhook URL
+`https://<origin>/api/webhooks/droplo` and the return URL of that order.
 
-1. `POST /api/orders` recomputes every price and total from the database — client totals are ignored.
-2. The buyer opens `/pay/manual`, sends the exact total by bKash Send Money or Litecoin, and submits the TrxID or
-   txid to `POST /api/orders/:id/manual`. That only records the claim; it never marks the order paid.
-3. An admin checks the reference against the bKash statement or Litecoin wallet and presses **Mark paid &
+### Automatic bKash payment (Droplo Pay)
+
+1. `POST /api/orders` recomputes every price and total from the database — client totals are ignored. When the
+   buyer picks bKash and `DROPLO_API_KEY` is set, the server makes a Droplo payment page, saves its invoice id on
+   the order (`payment_invoice_id`) and returns `redirectUrl`. The browser goes straight to that page.
+2. The buyer pays on the bKash page and comes back to `/pay/manual?order=…&token=…&invoice_id=…`. The page calls
+   `POST /api/orders/:id/bkash-check` and repeats the call every 20 seconds. The server asks Droplo for the truth
+   and settles the order with `fulfilOrder` only when the status is `COMPLETED` and the amount covers the order.
+3. The Droplo webhook `POST /api/webhooks/droplo` runs the same check, so an order can be released even if the
+   buyer closes the tab.
+4. A cancelled or never-started payment shows **Payment was not started**. `POST /api/orders/:id/bkash-start`
+   makes a new payment page for that order, saves the new invoice id and returns its link; the **Start bKash
+   payment** button on the payment page uses it.
+5. If the gateway fails, the order still exists: the buyer can send the total to `BKASH_NUMBER` by hand and submit
+   the TrxID. A Droplo error never breaks checkout, payment or delivery.
+
+### Automatic Litecoin payment
+
+1. `POST /api/orders/:id/pay` prices the order in LTC: the BDT total ÷ `USD_BDT_RATE` gives US dollars, and that is
+   divided by the LTC dollar price (live CoinGecko with a 5 minute cache, or a fixed `LTC_USD_RATE`). The amount is
+   rounded up to one satoshi.
+2. The server watches the wallet address. `/pay/manual` calls `POST /api/orders/:id/crypto-watch` every 20 seconds;
+   a matching transfer with `LTC_CONFIRMATIONS` confirmations releases the order by itself.
+3. Entering the transaction ID is optional: `POST /api/orders/:id/crypto-check` checks one txid straight away.
+4. Sending BTC/USDT to the Litecoin address loses the funds (warned on the payment page).
+
+### Manual fallback (bKash + Litecoin)
+
+1. The buyer sends the exact total to `BKASH_NUMBER` or `LTC_ADDRESS` and submits the TrxID or txid to
+   `POST /api/orders/:id/manual`. That only records the claim; it never marks the order paid.
+2. An admin checks the reference against the bKash statement or Litecoin wallet and presses **Mark paid &
    deliver** in the order drawer. That calls `fulfilOrder`, which is idempotent and releases keys/links.
-4. A transaction reference can only settle one order, and no client-side "I paid" flag is trusted.
-
-### Manual payment flow (bKash + Litecoin)
-
-1. Checkout offers bKash Send Money and Litecoin. The receiving number and wallet address come from
-   `BKASH_NUMBER` / `LTC_ADDRESS` and are shown on `/pay/manual` together with the order total.
-2. For Litecoin, `POST /api/orders/:id/pay` prices the order in LTC (fixed rate or CoinGecko, rounded up to at
-   most one satoshi) so the buyer knows the exact amount to send.
-3. The buyer sends the money and submits the TrxID / txid. The order stays unpaid until a person checks it.
-4. From the dashboard order drawer the admin can release the order, or optionally check an LTC txid against the
-   explorer automatically.
-
-Sending BTC/USDT to the Litecoin address loses the funds (warned on the payment page). Litecoin quotes are reused
-while valid; expired quotes are repriced from the fixed `LTC_BDT_RATE`, so the amount is the same on every visit
-until that rate is deliberately changed.
+3. A transaction reference can only settle one order, and no client-side "I paid" flag is trusted.
 
 Products with delivery type **key** take their inventory from unused delivery keys, not from the stock number: a
 product with no keys added shows as sold out and cannot be ordered. Add Nitro gift/promo links under
@@ -169,9 +187,10 @@ Prices are whole Bangladeshi Taka, stored as integers. The seed only runs once (
 - Support tickets with replies and statuses
 - Email outbox visibility (queued when no email provider is configured)
 
-Orders are marked **paid** only when an admin confirms the bKash or Litecoin transfer in the order drawer (or
-when a verified gateway event arrives, if a merchant gateway is enabled). The refund action records the event and
-returns stock to inventory; refunds are paid out from the bKash number or Litecoin wallet manually after review.
+A bKash or Litecoin order is marked **paid** by the server only after a server-to-server check: Droplo reports the
+invoice `COMPLETED`, or the explorer finds a matching transfer with enough confirmations. An admin can also settle a
+manual claim in the order drawer. The refund action records the event and returns stock to inventory; refunds are
+paid out from the bKash number or Litecoin wallet by hand after review.
 
 ---
 
@@ -181,6 +200,7 @@ returns stock to inventory; refunds are paid out from the bKash number or Liteco
 - Sessions: HMAC-signed, HTTP-only, `SameSite=Lax`, 12-hour expiry, `Secure` on HTTPS.
 - Login throttling: 8 failed attempts per IP+email per 15 minutes.
 - Manual payment claims: 10 submissions per IP per 10 minutes, counted in `rate_limits` and rejected with `429`.
+- Automatic bKash: 60 invoice checks per IP per 10 minutes, and 10 new payment pages per IP per 10 minutes.
 - Payments: amount/currency checked against the database order after server-to-server verification; webhook
   replay protection; no raw card data ever stored; gateway credentials never reach the browser.
 - Digital goods: delivery keys and links are only returned with the order's private access token or the matching
@@ -219,9 +239,10 @@ The manifest carries only the entrypoint, compatibility date and assets. It does
 
 - keep the Worker free of Node built-ins — do not add `nodejs_compat`, because its `unenv` polyfills import
   `node:stream`/`node:net` and Cloudflare rejects the upload at startup;
-- add every public setting from the `[vars]` block (`APP_NAME`, `PAYMENTS_MODE`, `BKASH_NUMBER`, `LTC_ADDRESS`,
-  `LTC_BDT_RATE`, `USDT_BDT_RATE`) as a Sites project secret/environment variable too, or the deployed store
-  shows no payment details and no USDT price;
+- add every setting from the `[vars]` block (`APP_NAME`, `PAYMENTS_MODE`, `BKASH_NUMBER`, `LTC_ADDRESS`,
+  `USD_BDT_RATE`, `LTC_USD_RATE`, `USDT_BDT_RATE`) and the secrets (`DROPLO_API_KEY`, `DROPLO_BASE_URL`,
+  `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`) as a project secret/environment variable too, or the deployed store
+  shows no payment details, no USDT price, and automatic bKash stays off;
 - the asset layer answers `/index.html` with a 307 to `/` on the edge but 404s `/` locally, which is why the SPA
   fallback in `worker/index.ts` tries both documents.
 
@@ -289,8 +310,8 @@ closed from the moment the site is reachable. Optional secrets: `RESEND_API_KEY`
 `SSLCOMMERZ_STORE_ID`, `SSLCOMMERZ_STORE_PASSWORD`, `AAMARPAY_STORE_ID`, `AAMARPAY_SIGNATURE_KEY`. To set several
 at once, use `npx wrangler secret bulk secrets.json` and delete the file afterwards.
 
-The public settings (`APP_NAME`, `PAYMENTS_MODE`, `BKASH_NUMBER`, `LTC_ADDRESS`, `LTC_BDT_RATE`, `USDT_BDT_RATE`)
-already live in the `[vars]` block of `wrangler.toml`. `wrangler deploy` applies that file in full, so unlike the
+The public settings (`APP_NAME`, `PAYMENTS_MODE`, `BKASH_NUMBER`, `LTC_ADDRESS`, `USD_BDT_RATE`, `LTC_USD_RATE`,
+`USDT_BDT_RATE`) already live in the `[vars]` block of `wrangler.toml`. `wrangler deploy` applies that file in full, so unlike the
 Freebuff manifest they do not need to be duplicated as secrets, and `compatibility_flags` such as `nodejs_compat`
 would apply here too. Keep the Worker free of Node built-ins anyway.
 
@@ -375,12 +396,10 @@ order, a payment claim or a delivery. A payment still reaches the dashboard even
 
 ## Known limits
 
-- Payment confirmation is manual by design: the buyer submits a TrxID/txid and an admin must check it and press
-  **Mark paid & deliver**. No money movement happens automatically.
-- The optional on-chain Litecoin check depends on a public explorer; if it is down, the admin can still settle the
-  order manually.
-- A real bKash/Litecoin transfer was not exercised here; the claim, dedupe and manual release paths were tested
-  locally.
+- Automatic detection depends on Droplo (bKash) and a public explorer (Litecoin). If either is down or slow, the
+  order keeps its manual path: the buyer can send by hand and submit the TrxID/txid, and an admin settles it.
+- A real bKash payment through Droplo and a real Litecoin transfer were not exercised in this repository; the
+  routes, the invoice check, the webhook and the manual fallback were tested locally.
 - Refunds are recorded and restocked in the dashboard; the actual refund transfer is sent from the bKash number or
   Litecoin wallet by hand.
 - Order confirmation email requires `RESEND_API_KEY`; otherwise the confirmation is stored in `email_outbox`, shown
