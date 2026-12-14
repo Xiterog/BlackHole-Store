@@ -11,6 +11,7 @@ import {
 } from '../orders'
 import { initPayment, type GatewayId } from '../payments'
 import { createLitecoinQuote, findLitecoinPayment, lookupLitecoinTx } from '../litecoin'
+import { createDroploCharge, droploConfigured, verifyDroploPayment } from '../droplo'
 import { clientIp, hitRateLimit } from '../rate-limit'
 import { notifyOrderPlaced, notifyPaymentClaim, safeNotify } from '../discord'
 import { cleanText, isValidEmail, normalizeEmail, nowIso, orderNumber, randomId, safeJsonParse, toInt } from '../util'
@@ -245,6 +246,7 @@ publicRoutes.get('/config', (c) => {
       aamarpay: gateways.aamarpay,
       litecoin: gateways.litecoin,
       manual: gateways.manual,
+      bkashAuto: droploConfigured(c.env),
       configured: gateways.sslcommerz || gateways.aamarpay || gateways.litecoin,
       bkashNumber: c.env.BKASH_NUMBER ?? null,
       ltcAddress: c.env.LTC_ADDRESS ?? null,
@@ -485,6 +487,25 @@ publicRoutes.post('/orders', async (c) => {
     }),
   )
 
+  // bKash automatic payment: make the Droplo payment page now and send the
+  // buyer straight to it. Any failure leaves the order on the manual bKash
+  // path, so checkout never breaks because the gateway is down.
+  let redirectUrl: string | undefined
+  if (gateway === 'bkash' && droploConfigured(c.env)) {
+    const returnUrl = `${requestOrigin(c)}/pay/manual?order=${encodeURIComponent(number)}&token=${encodeURIComponent(accessToken)}`
+    const charge = await createDroploCharge(
+      c.env,
+      { order_number: number, total, customer_name: name, customer_email: email },
+      returnUrl,
+    )
+    if (charge.paymentUrl) {
+      redirectUrl = charge.paymentUrl
+      await c.env.DB.prepare("UPDATE orders SET payment_method = 'droplo', updated_at = ? WHERE id = ?")
+        .bind(nowIso(), id)
+        .run()
+    }
+  }
+
   return c.json({
     orderNumber: number,
     token: accessToken,
@@ -494,6 +515,7 @@ publicRoutes.post('/orders', async (c) => {
     total,
     currency: 'BDT',
     paymentStatus: 'unpaid',
+    redirectUrl,
   })
 })
 
@@ -752,6 +774,77 @@ publicRoutes.post('/orders/:orderNumber/crypto-watch', async (c) => {
     amount: order.total,
     reference: found.txid,
     payload: found.payload,
+    origin: requestOrigin(c),
+  })
+  if (!result.ok) return c.json({ error: result.reason ?? 'Could not settle this payment.' }, 409)
+
+  const fresh = (await findOrder(c.env, number))!
+  const items = await findOrderItems(c.env, fresh.id)
+  return c.json({ order: publicOrder(fresh, items, true), verified: true })
+})
+
+// bKash automatic payment: the buyer comes back from the Droplo page with an
+// invoice_id. The invoice is checked server-to-server; the URL decides nothing.
+publicRoutes.post('/orders/:orderNumber/bkash-check', async (c) => {
+  const number = c.req.param('orderNumber')
+  let body: { token?: string; invoice_id?: string }
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: 'Invalid request body' }, 400)
+  }
+
+  const order = await findOrder(c.env, number)
+  if (!order || order.access_token !== String(body.token ?? '')) {
+    return c.json({ error: 'Order not found.' }, 404)
+  }
+  if (order.payment_status === 'paid') return c.json({ paid: true, alreadyPaid: true })
+  if (order.payment_gateway !== 'bkash') {
+    return c.json({ error: 'Start a bKash payment for this order first.' }, 409)
+  }
+
+  const limiter = await hitRateLimit(c.env, `bkash-check:${clientIp(c)}`, 60, 10 * 60 * 1000)
+  if (limiter.limited) {
+    return c.json({ error: 'Too many payment checks from this connection. Please wait a minute.' }, 429)
+  }
+
+  const invoiceId = cleanText(body.invoice_id, 128)
+  if (!invoiceId) return c.json({ error: 'Missing payment invoice id.' }, 400)
+
+  const payment = await verifyDroploPayment(c.env, invoiceId)
+  if ('error' in payment) return c.json({ error: payment.error, pending: true }, 502)
+
+  if (payment.status !== 'COMPLETED') {
+    return c.json(
+      {
+        error: `bKash has not completed this payment${payment.status ? ` (${payment.status})` : ''}. This page checks again every 20 seconds.`,
+        pending: true,
+        status: payment.status,
+      },
+      409,
+    )
+  }
+  if (payment.orderNumber && payment.orderNumber !== order.order_number) {
+    return c.json({ error: 'That payment belongs to another order.' }, 409)
+  }
+  if (!payment.amount || payment.amount + 0.5 < order.total) {
+    return c.json(
+      { error: `The payment amount is ৳${Math.round(payment.amount ?? 0)} but this order needs ৳${order.total}.` },
+      409,
+    )
+  }
+
+  const reference = payment.reference || `droplo:${invoiceId}`
+  const reused = await c.env.DB.prepare('SELECT order_number FROM orders WHERE payment_ref = ? AND id != ?')
+    .bind(reference, order.id)
+    .first<{ order_number: string }>()
+  if (reused) return c.json({ error: 'That payment is already attached to another order.' }, 409)
+
+  const result = await fulfilOrder(c.env, order.order_number, {
+    gateway: 'bkash',
+    amount: payment.amount,
+    reference,
+    payload: payment.payload,
     origin: requestOrigin(c),
   })
   if (!result.ok) return c.json({ error: result.reason ?? 'Could not settle this payment.' }, 409)

@@ -3513,27 +3513,34 @@ var init_payments = __esm({
 });
 
 // worker/litecoin.ts
-async function getLtcRate(env) {
-  const fixed = Number(env.LTC_BDT_RATE);
+function usdPerDollar(env) {
+  const fixed = Number(env.USD_BDT_RATE ?? "");
+  return Number.isFinite(fixed) && fixed > 0 ? fixed : USD_BDT_FALLBACK;
+}
+async function getLtcUsdRate(env) {
+  const fixed = Number(env.LTC_USD_RATE);
   if (Number.isFinite(fixed) && fixed > 0) return fixed;
-  const cached = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ltc_rate'`).first();
+  const cached = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ltc_usd_rate'`).first();
   if (cached) {
     try {
       const parsed = JSON.parse(cached.value);
-      if (parsed.rate && parsed.at && Date.now() - parsed.at < RATE_CACHE_MS) return Number(parsed.rate);
+      if (parsed.usd && parsed.at && Date.now() - parsed.at < RATE_CACHE_MS) return Number(parsed.usd);
     } catch {
     }
   }
-  const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=litecoin&vs_currencies=bdt", {
+  const res = await fetch("https://api.coingecko.com/api/v3/simple/price?ids=litecoin&vs_currencies=usd", {
     headers: { accept: "application/json" },
     signal: AbortSignal.timeout(8e3)
   });
   if (!res.ok) throw new Error("Litecoin exchange rate is unavailable right now.");
   const data = await res.json();
-  const rate = Number(data.litecoin?.bdt);
-  if (!Number.isFinite(rate) || rate <= 0) throw new Error("Litecoin exchange rate is unavailable right now.");
-  await env.DB.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('ltc_rate', ?)`).bind(JSON.stringify({ rate, at: Date.now() })).run();
-  return rate;
+  const usd = Number(data.litecoin?.usd);
+  if (!Number.isFinite(usd) || usd <= 0) throw new Error("Litecoin exchange rate is unavailable right now.");
+  await env.DB.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('ltc_usd_rate', ?)`).bind(JSON.stringify({ usd, at: Date.now() })).run();
+  return usd;
+}
+async function getLtcRate(env) {
+  return await getLtcUsdRate(env) * usdPerDollar(env);
 }
 async function createLitecoinQuote(env, order2) {
   if (!env.LTC_ADDRESS) {
@@ -3690,13 +3697,14 @@ async function lookupLitecoinTx(env, txid, address, expectedLtc) {
   }
   return { ok: true, received, confirmations, reference: txid, payload: tx };
 }
-var EXPLORER_FALLBACK, RATE_CACHE_MS;
+var EXPLORER_FALLBACK, RATE_CACHE_MS, USD_BDT_FALLBACK;
 var init_litecoin = __esm({
   "worker/litecoin.ts"() {
     "use strict";
     init_util();
     EXPLORER_FALLBACK = "https://litecoinspace.org/api";
     RATE_CACHE_MS = 5 * 60 * 1e3;
+    USD_BDT_FALLBACK = 134;
   }
 });
 
@@ -4570,6 +4578,89 @@ var init_admin = __esm({
   }
 });
 
+// worker/droplo.ts
+function droploConfigured(env) {
+  return Boolean(env.DROPLO_API_KEY);
+}
+function baseUrl(env) {
+  const raw2 = (env.DROPLO_BASE_URL || DEFAULT_BASE).trim();
+  return raw2.replace(/\/+$/, "").replace(/\/api$/, "");
+}
+async function api(env, endpoint, body) {
+  if (!env.DROPLO_API_KEY) return { error: "bKash automatic payment is not configured yet." };
+  let res;
+  try {
+    res = await fetch(`${baseUrl(env)}/api/${endpoint}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json",
+        "DROPLOPAY-API-KEY": env.DROPLO_API_KEY
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+  } catch {
+    return { error: "Could not reach the bKash payment service. Please try again." };
+  }
+  let data = null;
+  try {
+    data = await res.json();
+  } catch {
+    data = null;
+  }
+  if (!data || typeof data !== "object") {
+    return { error: `The bKash payment service answered with an invalid response (HTTP ${res.status}).` };
+  }
+  if (!res.ok || data.status === false) {
+    return {
+      data,
+      error: typeof data.message === "string" && data.message ? data.message : `The bKash payment service failed (HTTP ${res.status}).`
+    };
+  }
+  return { data };
+}
+async function createDroploCharge(env, order2, returnUrl) {
+  const result = await api(env, "checkout-v2", {
+    full_name: order2.customer_name || "Customer",
+    email: order2.customer_email,
+    amount: String(Math.round(order2.total)),
+    metadata: { order_id: order2.order_number, order_number: order2.order_number },
+    redirect_url: returnUrl,
+    cancel_url: returnUrl,
+    webhook_url: `${new URL(returnUrl).origin}/api/webhooks/droplo`,
+    return_type: "GET"
+  });
+  if (result.error || !result.data) return { error: result.error ?? "The bKash payment page could not be created." };
+  const url = String(result.data.payment_url ?? "");
+  if (!url) return { error: "The bKash payment service did not return a payment page." };
+  return { paymentUrl: url };
+}
+async function verifyDroploPayment(env, invoiceId) {
+  const id = String(invoiceId ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 128);
+  if (!id) return { error: "Missing payment invoice id." };
+  const result = await api(env, "verify-payment", { invoice_id: id });
+  if (result.error || !result.data) return { error: result.error ?? "Could not verify this payment." };
+  const data = result.data;
+  const metadata = data.metadata ?? {};
+  const amount = Number(data.amount);
+  return {
+    status: String(data.status ?? "").toUpperCase(),
+    amount: Number.isFinite(amount) ? amount : void 0,
+    reference: String(data.transaction_id ?? "") || void 0,
+    orderNumber: String(metadata.order_id ?? metadata.order_number ?? "") || void 0,
+    payload: data
+  };
+}
+var DEFAULT_BASE, TIMEOUT_MS;
+var init_droplo = __esm({
+  "worker/droplo.ts"() {
+    "use strict";
+    DEFAULT_BASE = "https://blackhole.droplo.online";
+    TIMEOUT_MS = 15e3;
+  }
+});
+
 // worker/user-auth.ts
 var user_auth_exports = {};
 __export(user_auth_exports, {
@@ -4769,6 +4860,7 @@ var init_public = __esm({
     init_orders();
     init_payments();
     init_litecoin();
+    init_droplo();
     init_rate_limit();
     init_discord();
     init_util();
@@ -4825,6 +4917,7 @@ var init_public = __esm({
           aamarpay: gateways.aamarpay,
           litecoin: gateways.litecoin,
           manual: gateways.manual,
+          bkashAuto: droploConfigured(c.env),
           configured: gateways.sslcommerz || gateways.aamarpay || gateways.litecoin,
           bkashNumber: c.env.BKASH_NUMBER ?? null,
           ltcAddress: c.env.LTC_ADDRESS ?? null
@@ -5018,6 +5111,19 @@ var init_public = __esm({
           }))
         })
       );
+      let redirectUrl;
+      if (gateway === "bkash" && droploConfigured(c.env)) {
+        const returnUrl = `${requestOrigin(c)}/pay/manual?order=${encodeURIComponent(number)}&token=${encodeURIComponent(accessToken)}`;
+        const charge = await createDroploCharge(
+          c.env,
+          { order_number: number, total, customer_name: name2, customer_email: email },
+          returnUrl
+        );
+        if (charge.paymentUrl) {
+          redirectUrl = charge.paymentUrl;
+          await c.env.DB.prepare("UPDATE orders SET payment_method = 'droplo', updated_at = ? WHERE id = ?").bind(nowIso(), id).run();
+        }
+      }
       return c.json({
         orderNumber: number,
         token: accessToken,
@@ -5026,7 +5132,8 @@ var init_public = __esm({
         couponCode,
         total,
         currency: "BDT",
-        paymentStatus: "unpaid"
+        paymentStatus: "unpaid",
+        redirectUrl
       });
     });
     publicRoutes.post("/orders/:orderNumber/pay", async (c) => {
@@ -5244,6 +5351,64 @@ var init_public = __esm({
       const items = await findOrderItems(c.env, fresh.id);
       return c.json({ order: publicOrder(fresh, items, true), verified: true });
     });
+    publicRoutes.post("/orders/:orderNumber/bkash-check", async (c) => {
+      const number = c.req.param("orderNumber");
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const order2 = await findOrder(c.env, number);
+      if (!order2 || order2.access_token !== String(body.token ?? "")) {
+        return c.json({ error: "Order not found." }, 404);
+      }
+      if (order2.payment_status === "paid") return c.json({ paid: true, alreadyPaid: true });
+      if (order2.payment_gateway !== "bkash") {
+        return c.json({ error: "Start a bKash payment for this order first." }, 409);
+      }
+      const limiter = await hitRateLimit(c.env, `bkash-check:${clientIp(c)}`, 60, 10 * 60 * 1e3);
+      if (limiter.limited) {
+        return c.json({ error: "Too many payment checks from this connection. Please wait a minute." }, 429);
+      }
+      const invoiceId = cleanText(body.invoice_id, 128);
+      if (!invoiceId) return c.json({ error: "Missing payment invoice id." }, 400);
+      const payment = await verifyDroploPayment(c.env, invoiceId);
+      if ("error" in payment) return c.json({ error: payment.error, pending: true }, 502);
+      if (payment.status !== "COMPLETED") {
+        return c.json(
+          {
+            error: `bKash has not completed this payment${payment.status ? ` (${payment.status})` : ""}. This page checks again every 20 seconds.`,
+            pending: true,
+            status: payment.status
+          },
+          409
+        );
+      }
+      if (payment.orderNumber && payment.orderNumber !== order2.order_number) {
+        return c.json({ error: "That payment belongs to another order." }, 409);
+      }
+      if (!payment.amount || payment.amount + 0.5 < order2.total) {
+        return c.json(
+          { error: `The payment amount is \u09F3${Math.round(payment.amount ?? 0)} but this order needs \u09F3${order2.total}.` },
+          409
+        );
+      }
+      const reference = payment.reference || `droplo:${invoiceId}`;
+      const reused = await c.env.DB.prepare("SELECT order_number FROM orders WHERE payment_ref = ? AND id != ?").bind(reference, order2.id).first();
+      if (reused) return c.json({ error: "That payment is already attached to another order." }, 409);
+      const result = await fulfilOrder(c.env, order2.order_number, {
+        gateway: "bkash",
+        amount: payment.amount,
+        reference,
+        payload: payment.payload,
+        origin: requestOrigin(c)
+      });
+      if (!result.ok) return c.json({ error: result.reason ?? "Could not settle this payment." }, 409);
+      const fresh = await findOrder(c.env, number);
+      const items = await findOrderItems(c.env, fresh.id);
+      return c.json({ order: publicOrder(fresh, items, true), verified: true });
+    });
     publicRoutes.post("/support", async (c) => {
       let body;
       try {
@@ -5291,6 +5456,7 @@ var init_webhooks = __esm({
     "use strict";
     init_dist();
     init_orders();
+    init_droplo();
     init_payments();
     init_util();
     webhookRoutes = new Hono3();
@@ -5325,6 +5491,33 @@ var init_webhooks = __esm({
         ).bind(randomId(), tranId, verification.reason ?? "invalid", JSON.stringify(verification.payload ?? {}).slice(0, 2e3), nowIso()).run();
       }
       return c.text("IPN received");
+    });
+    webhookRoutes.post("/droplo", async (c) => {
+      let payload = null;
+      try {
+        payload = await c.req.json();
+      } catch {
+        payload = null;
+      }
+      const invoiceId = String(payload?.invoice_id ?? c.req.query("invoice_id") ?? "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 128);
+      if (!invoiceId) return c.text("Missing invoice id", 400);
+      const eventId = `droplo:${invoiceId}`;
+      if (await alreadyProcessed(c.env, eventId)) return c.text("Already processed");
+      const payment = await verifyDroploPayment(c.env, invoiceId);
+      if ("error" in payment) return c.text("Pending", 200);
+      await remember(c.env, eventId, "droplo", payment.orderNumber ?? null);
+      if (payment.status !== "COMPLETED") return c.text("Pending", 200);
+      if (!payment.orderNumber) return c.text("Missing order reference", 400);
+      const order2 = await findOrder(c.env, payment.orderNumber);
+      if (!order2) return c.text("Unknown order", 400);
+      await fulfilOrder(c.env, order2.order_number, {
+        gateway: "bkash",
+        amount: payment.amount ?? 0,
+        reference: payment.reference || `droplo:${invoiceId}`,
+        payload: payment.payload,
+        origin: originOf(c)
+      });
+      return c.text("OK");
     });
     webhookRoutes.post("/aamarpay", async (c) => {
       let form;
@@ -5574,13 +5767,18 @@ function mediaRoutes() {
   media.get("/*", async (c) => {
     const key = c.req.path.replace(/^\/api\/media\//, "");
     if (!key || !c.env.FILES) return c.text("Not found", 404);
-    const object = await c.env.FILES.get(key);
-    if (!object) return c.text("Not found", 404);
-    const headers = new Headers();
-    object.writeHttpMetadata(headers);
-    headers.set("etag", object.httpEtag);
-    headers.set("cache-control", "public, max-age=31536000, immutable");
-    return new Response(object.body, { headers });
+    try {
+      const object = await c.env.FILES.get(key);
+      if (!object) return c.text("Not found", 404);
+      const headers = new Headers();
+      object.writeHttpMetadata(headers);
+      headers.set("etag", object.httpEtag);
+      headers.set("cache-control", "public, max-age=31536000, immutable");
+      return new Response(object.body, { headers });
+    } catch (err) {
+      console.error("media serve failed", key, err);
+      return c.text("Image unavailable", 500);
+    }
   });
   return media;
 }
@@ -7062,6 +7260,14 @@ function bytesToB64(bytes) {
   for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
   return btoa(s);
 }
+function shortEtag(bytes) {
+  let hash = 2166136261;
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= bytes[i];
+    hash = Math.imul(hash, 16777619);
+  }
+  return `"${bytes.length.toString(16)}-${(hash >>> 0).toString(16)}"`;
+}
 function mediaFor(db) {
   return {
     put(key, value, options) {
@@ -7079,20 +7285,13 @@ function mediaFor(db) {
       ).bind(key).first();
       if (!row || !row.data) return null;
       const bytes = b64ToBytes(row.data);
-      const etag = `"${bytesToB64(bytes)}"`;
-      const body = new ReadableStream({
-        start(controller) {
-          controller.enqueue(bytes);
-          controller.close();
-        }
-      });
       return {
-        body,
-        httpEtag: etag,
+        body: bytes,
+        httpEtag: shortEtag(bytes),
         writeHttpMetadata(headers) {
           headers.set("content-type", row.content_type ?? "application/octet-stream");
           headers.set("cache-control", row.cache_control ?? "public, max-age=31536000, immutable");
-          headers.set("etag", etag);
+          headers.set("content-length", String(bytes.byteLength));
         }
       };
     },
@@ -7121,10 +7320,13 @@ function envFor() {
     PAYMENTS_MODE: process.env.PAYMENTS_MODE ?? "manual",
     BKASH_NUMBER: process.env.BKASH_NUMBER ?? null,
     LTC_ADDRESS: process.env.LTC_ADDRESS ?? null,
-    LTC_BDT_RATE: process.env.LTC_BDT_RATE ?? "4332",
+    USD_BDT_RATE: process.env.USD_BDT_RATE ?? "134",
+    LTC_USD_RATE: process.env.LTC_USD_RATE ?? null,
     USDT_BDT_RATE: process.env.USDT_BDT_RATE ?? "124",
     LTC_CONFIRMATIONS: process.env.LTC_CONFIRMATIONS ?? "1",
     LTC_EXPLORER_API: process.env.LTC_EXPLORER_API ?? null,
+    DROPLO_API_KEY: process.env.DROPLO_API_KEY ?? null,
+    DROPLO_BASE_URL: process.env.DROPLO_BASE_URL ?? "https://blackhole.droplo.online",
     SUPPORT_EMAIL: process.env.SUPPORT_EMAIL ?? null,
     SSLCOMMERZ_STORE_ID: process.env.SSLCOMMERZ_STORE_ID ?? null,
     SSLCOMMERZ_STORE_PASSWORD: process.env.SSLCOMMERZ_STORE_PASSWORD ?? null,

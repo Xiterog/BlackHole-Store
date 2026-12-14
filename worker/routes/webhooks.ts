@@ -1,5 +1,6 @@
 import { Hono } from 'hono'
-import { fulfilOrder } from '../orders'
+import { findOrder, fulfilOrder } from '../orders'
+import { verifyDroploPayment } from '../droplo'
 import { verifyAamarpay, verifySslcommerzByValId } from '../payments'
 import { nowIso, randomId } from '../util'
 
@@ -65,6 +66,47 @@ webhookRoutes.post('/sslcommerz', async (c) => {
   }
 
   return c.text('IPN received')
+})
+
+/**
+ * Droplo Pay webhook (bKash/Nagad/Rocket). The body only names an invoice; the
+ * invoice is verified with the API before the order can be released.
+ */
+webhookRoutes.post('/droplo', async (c) => {
+  let payload: Record<string, unknown> | null = null
+  try {
+    payload = (await c.req.json()) as Record<string, unknown>
+  } catch {
+    payload = null
+  }
+  const invoiceId = String(payload?.invoice_id ?? c.req.query('invoice_id') ?? '')
+    .replace(/[^A-Za-z0-9_-]/g, '')
+    .slice(0, 128)
+  if (!invoiceId) return c.text('Missing invoice id', 400)
+
+  const eventId = `droplo:${invoiceId}`
+  if (await alreadyProcessed(c.env, eventId)) return c.text('Already processed')
+
+  const payment = await verifyDroploPayment(c.env, invoiceId)
+  // A gateway or network error must not swallow the webhook: answer 200 so
+  // Droplo stops retrying, and let the return page ask again.
+  if ('error' in payment) return c.text('Pending', 200)
+  await remember(c.env, eventId, 'droplo', payment.orderNumber ?? null)
+
+  if (payment.status !== 'COMPLETED') return c.text('Pending', 200)
+  if (!payment.orderNumber) return c.text('Missing order reference', 400)
+
+  const order = await findOrder(c.env, payment.orderNumber)
+  if (!order) return c.text('Unknown order', 400)
+
+  await fulfilOrder(c.env, order.order_number, {
+    gateway: 'bkash',
+    amount: payment.amount ?? 0,
+    reference: payment.reference || `droplo:${invoiceId}`,
+    payload: payment.payload,
+    origin: originOf(c),
+  })
+  return c.text('OK')
 })
 
 webhookRoutes.post('/aamarpay', async (c) => {

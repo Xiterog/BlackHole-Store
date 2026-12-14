@@ -61,6 +61,7 @@ export interface SiteConfig {
     aamarpay: boolean
     litecoin: boolean
     manual: boolean
+    bkashAuto: boolean
     configured: boolean
     bkashNumber: string | null
     ltcAddress: string | null
@@ -135,6 +136,7 @@ export const api = {
       couponCode: string | null
       total: number
       currency: string
+      redirectUrl?: string
     }>('/api/orders', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -156,6 +158,12 @@ export const api = {
     request<{ ok: boolean; reference: string; awaitingVerification: boolean }>(
       `/api/orders/${encodeURIComponent(orderNumber)}/manual`,
       { method: 'POST', body: JSON.stringify({ token, reference }) },
+    ),
+
+  checkBkash: (orderNumber: string, token: string, invoiceId: string) =>
+    request<{ order?: Order; verified?: boolean; paid?: boolean }>(
+      `/api/orders/${encodeURIComponent(orderNumber)}/bkash-check`,
+      { method: 'POST', body: JSON.stringify({ token, invoice_id: invoiceId }) },
     ),
 
   checkLitecoin: (orderNumber: string, token: string, txid: string) =>

@@ -68,6 +68,8 @@ export interface Env {
   USDT_BDT_RATE?: string
   LTC_CONFIRMATIONS?: string
   LTC_EXPLORER_API?: string
+  DROPLO_API_KEY?: string
+  DROPLO_BASE_URL?: string
   BKASH_NUMBER?: string
   SUPPORT_EMAIL?: string
   ADMIN_EMAIL?: string

@@ -28,6 +28,12 @@ export function ManualPayPage() {
   const [submitting, setSubmitting] = useState(false)
   const [notice, setNotice] = useState<{ type: 'ok' | 'err' | 'wait'; message: string } | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
+  const [checkingBkash, setCheckingBkash] = useState(false)
+  // Droplo sends the buyer back with ?invoice_id=...; the server verifies it.
+  const [invoiceId] = useState(() => {
+    const query = new URLSearchParams(path.split('?')[1] ?? '')
+    return query.get('invoice_id') ?? ''
+  })
 
   const load = async () => {
     if (!orderNumber || !token) {
@@ -113,6 +119,51 @@ export function ManualPayPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, order?.litecoin, token])
+
+  // bKash automatic payment: ask the server to check the Droplo invoice now,
+  // then keep checking while the buyer waits on this page.
+  useEffect(() => {
+    if (!order || !token || !invoiceId || !config?.payments.bkashAuto) return
+    if (order.paymentGateway !== 'bkash' || order.paymentStatus === 'paid') return
+    let stopped = false
+    const check = async () => {
+      try {
+        const res = await api.checkBkash(order.orderNumber, token, invoiceId)
+        if (stopped) return
+        if (res.order?.paymentStatus === 'paid' || res.paid) {
+          setOrder(res.order ?? order)
+          setNotice({ type: 'ok', message: 'Payment received. Your order is paid — open it to see the delivery.' })
+        }
+      } catch {
+        // Still pending, or the gateway is busy. Keep checking.
+      }
+    }
+    void check()
+    const timer = setInterval(check, 20000)
+    return () => {
+      stopped = true
+      clearInterval(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, invoiceId, token, config?.payments.bkashAuto])
+
+  const checkBkashNow = async () => {
+    if (!order || !token || !invoiceId) return
+    setCheckingBkash(true)
+    try {
+      const res = await api.checkBkash(order.orderNumber, token, invoiceId)
+      await load()
+      setNotice(
+        res.order?.paymentStatus === 'paid' || res.paid
+          ? { type: 'ok', message: 'Payment received. Your order is paid — open it to see the delivery.' }
+          : { type: 'wait', message: 'bKash has not confirmed this payment yet. This page checks again every 20 seconds.' },
+      )
+    } catch (err) {
+      setNotice({ type: 'wait', message: (err as Error).message })
+    } finally {
+      setCheckingBkash(false)
+    }
+  }
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -265,7 +316,7 @@ export function ManualPayPage() {
             </>
           ) : null}
           . Send the exact amount, then submit the transaction ID below. Litecoin transfers are checked on the
-          blockchain automatically; bKash transfers are checked by a person.
+          blockchain automatically; bKash payments are checked {config?.payments.bkashAuto ? 'automatically' : 'by a person'}.
         </p>
       </div>
 
@@ -356,6 +407,19 @@ export function ManualPayPage() {
                   <span>Amount to send</span>
                   <b>{money(order.total)}</b>
                 </div>
+                {config?.payments.bkashAuto && (
+                  <div className="crypto-line">
+                    <span>Status</span>
+                    <b>{invoiceId ? 'Waiting for bKash to confirm this payment…' : 'Opening the secure bKash page'}</b>
+                  </div>
+                )}
+                {config?.payments.bkashAuto && invoiceId && (
+                  <div className="row mt-1">
+                    <button className="mini-btn" onClick={checkBkashNow} disabled={checkingBkash}>
+                      {checkingBkash ? 'Checking…' : 'Check payment now'}
+                    </button>
+                  </div>
+                )}
                 <div className="crypto-line">
                   <span>Reference</span>
                   <div className="crypto-value">
@@ -389,11 +453,13 @@ export function ManualPayPage() {
           </div>
 
           <div className="order-block">
-            <h2>{isLitecoin ? 'Transaction ID (optional)' : 'Submit your transaction ID'}</h2>
+            <h2>{isLitecoin ? 'Transaction ID (optional)' : config?.payments.bkashAuto ? 'Paid by hand? Add the TrxID' : 'Submit your transaction ID'}</h2>
             <p className="small" style={{ marginBottom: '0.8rem' }}>
               {isLitecoin
                 ? 'We find your payment by itself. Paste the transaction ID only if you want to check it right now.'
-                : 'Paste the TrxID from your bKash confirmation so we can match the transfer to this order.'}
+                : config?.payments.bkashAuto
+                  ? 'Automatic bKash payment needs no TrxID. If you sent money to our number by hand instead, paste the TrxID here so we can match it.'
+                  : 'Paste the TrxID from your bKash confirmation so we can match the transfer to this order.'}
             </p>
 
             {order.paymentRef && (

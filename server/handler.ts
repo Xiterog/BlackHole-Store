@@ -37,6 +37,8 @@ function envFor(): any {
     USDT_BDT_RATE: process.env.USDT_BDT_RATE ?? '124',
     LTC_CONFIRMATIONS: process.env.LTC_CONFIRMATIONS ?? '1',
     LTC_EXPLORER_API: process.env.LTC_EXPLORER_API ?? null,
+    DROPLO_API_KEY: process.env.DROPLO_API_KEY ?? null,
+    DROPLO_BASE_URL: process.env.DROPLO_BASE_URL ?? 'https://blackhole.droplo.online',
     SUPPORT_EMAIL: process.env.SUPPORT_EMAIL ?? null,
     SSLCOMMERZ_STORE_ID: process.env.SSLCOMMERZ_STORE_ID ?? null,
     SSLCOMMERZ_STORE_PASSWORD: process.env.SSLCOMMERZ_STORE_PASSWORD ?? null,

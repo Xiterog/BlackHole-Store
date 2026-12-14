@@ -82,7 +82,7 @@ export function CheckoutPage() {
   }
 
   const payments = config?.payments
-  const bkashReady = Boolean(payments?.bkashNumber)
+  const bkashReady = Boolean(payments?.bkashNumber || payments?.bkashAuto)
   const ltcReady = Boolean(payments?.ltcAddress)
   const anyConfigured = bkashReady || ltcReady
   const discount = applied?.discount ?? 0
@@ -143,6 +143,10 @@ export function CheckoutPage() {
       })
       saveOrderToken(order.orderNumber, order.token)
       clear()
+      if (order.redirectUrl) {
+        window.location.assign(order.redirectUrl)
+        return
+      }
       navigate(`/pay/manual?order=${encodeURIComponent(order.orderNumber)}`)
     } catch (err) {
       setError((err as Error).message)
@@ -234,9 +238,11 @@ export function CheckoutPage() {
                   />
                   <span className="pay-option__dot" aria-hidden />
                   <span className="pay-option__body">
-                    <strong>bKash — Send Money</strong>
+                    <strong>bKash — automatic payment</strong>
                     <span className="pay-option__desc">
-                      Send the exact total to our bKash number, then submit the TrxID from your bKash app.
+                      {payments?.bkashAuto
+                        ? 'Pay on the secure bKash page. We check the payment automatically and release your order.'
+                        : 'Send the exact total to our bKash number, then submit the TrxID from your bKash app.'}
                     </span>
                   </span>
                   <span className="pay-option__tag">{bkashReady ? 'Available' : 'Not configured'}</span>
@@ -278,9 +284,12 @@ export function CheckoutPage() {
               <div className="alert alert--info mt-2">
                 <Shield />
                 <span>
-                  You send the money yourself and submit the transaction ID. Litecoin payments are checked
-                  automatically on the blockchain and release as soon as the transfer is confirmed. bKash payments
-                  are checked by a person. No card details ever touch this site.
+                  {payments?.bkashAuto
+                    ? 'bKash payments go to a secure payment page and are checked automatically. Litecoin transfers are checked on the blockchain. '
+                    : 'You send the money yourself and submit the transaction ID. '}
+                  {payments?.bkashAuto
+                    ? 'No card details ever touch this site.'
+                    : 'Litecoin payments are checked automatically on the blockchain and release as soon as the transfer is confirmed. bKash payments are checked by a person. No card details ever touch this site.'}
                 </span>
               </div>
             </div>
