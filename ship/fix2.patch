@@ -1,0 +1,32 @@
+diff --git a/src/lib/api.ts b/src/lib/api.ts
+--- a/src/lib/api.ts
++++ b/src/lib/api.ts
+@@ -90,6 +90,7 @@ export class ApiError extends Error {
+ async function request<T>(path: string, init?: RequestInit): Promise<T> {
+   const res = await fetch(path, {
+     credentials: 'same-origin',
++    cache: 'no-store',
+     headers: init?.body && !(init.body instanceof FormData) ? { 'content-type': 'application/json' } : undefined,
+     ...init,
+   })
+diff --git a/worker/routes/admin.ts b/worker/routes/admin.ts
+--- a/worker/routes/admin.ts
++++ b/worker/routes/admin.ts
+@@ -322,13 +322,10 @@ adminRoutes.patch('/products/:id', async (c) => {
+ 
+ adminRoutes.delete('/products/:id', async (c) => {
+   const id = c.req.param('id')
+-  const used = await c.env.DB.prepare('SELECT COUNT(*) AS n FROM order_items WHERE product_id = ?')
+-    .bind(id)
+-    .first<{ n: number }>()
+-  if (used && used.n > 0) {
+-    await c.env.DB.prepare('UPDATE products SET active = 0, updated_at = ? WHERE id = ?').bind(nowIso(), id).run()
+-    return c.json({ ok: true, mode: 'archived' })
+-  }
++  const product = await c.env.DB.prepare('SELECT id FROM products WHERE id = ?').bind(id).first()
++  if (!product) return c.json({ error: 'Product not found.' }, 404)
++  // Delete for real, even when past orders mention the product. Order items
++  // keep their own name, price and quantity, so order history stays readable.
+   await c.env.DB.batch([
+     c.env.DB.prepare('DELETE FROM product_keys WHERE product_id = ?').bind(id),
+     c.env.DB.prepare('DELETE FROM products WHERE id = ?').bind(id),

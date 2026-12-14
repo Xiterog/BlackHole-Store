@@ -1,0 +1,30 @@
+name: ship-delete
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch
+        run: git apply --whitespace=nowarn ship/fix2.patch
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      - name: Commit and push
+        run: |
+          git config user.name "ship-bot"
+          git config user.email "ship-bot@users.noreply.github.com"
+          rm -rf ship
+          rm -f .github/workflows/ship-delete.yml
+          git add src/lib/api.ts worker/routes/admin.ts api/index.mjs
+          git commit -m "Delete products permanently and stop stale API reads"
+          git push origin HEAD:main
