@@ -1,0 +1,30 @@
+name: ship-fix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Apply patch
+        run: git apply --whitespace=nowarn ship/fix.patch
+      - name: Install
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        run: npm run build
+      - name: Commit and push
+        run: |
+          git config user.name "ship-bot"
+          git config user.email "ship-bot@users.noreply.github.com"
+          rm -rf ship
+          rm -f .github/workflows/ship-fix.yml
+          git add server/handler.ts src/components/Nav.tsx api/index.mjs
+          git commit -m "Fix product image upload and register/login menu label"
+          git push origin HEAD:main
