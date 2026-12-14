@@ -33,13 +33,18 @@ function mediaRoutes() {
   media.get('/*', async (c) => {
     const key = c.req.path.replace(/^\/api\/media\//, '')
     if (!key || !c.env.FILES) return c.text('Not found', 404)
-    const object = await c.env.FILES.get(key)
-    if (!object) return c.text('Not found', 404)
-    const headers = new Headers()
-    object.writeHttpMetadata(headers)
-    headers.set('etag', object.httpEtag)
-    headers.set('cache-control', 'public, max-age=31536000, immutable')
-    return new Response(object.body, { headers })
+    try {
+      const object = await c.env.FILES.get(key)
+      if (!object) return c.text('Not found', 404)
+      const headers = new Headers()
+      object.writeHttpMetadata(headers)
+      headers.set('etag', object.httpEtag)
+      headers.set('cache-control', 'public, max-age=31536000, immutable')
+      return new Response(object.body as unknown as BodyInit, { headers })
+    } catch (err) {
+      console.error('media serve failed', key, err)
+      return c.text('Image unavailable', 500)
+    }
   })
   return media
 }

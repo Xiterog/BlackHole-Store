@@ -29,6 +29,19 @@ function bytesToB64(bytes: Uint8Array): string {
   return btoa(s)
 }
 
+// A short ETag.  The old code used the whole file, base64-encoded, as the
+// ETag; for a normal product photo that is a header of a megabyte or more and
+// Vercel rejects the response.  A length + FNV-1a hash is enough to tell two
+// images apart without a huge header.
+function shortEtag(bytes: Uint8Array): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= bytes[i]
+    hash = Math.imul(hash, 0x01000193)
+  }
+  return `"${bytes.length.toString(16)}-${(hash >>> 0).toString(16)}"`
+}
+
 function mediaFor(db: D1Database): R2Bucket {
   return {
     put(key: string, value: ArrayBuffer | string, options?: Record<string, unknown>): Promise<unknown> {
@@ -52,24 +65,18 @@ function mediaFor(db: D1Database): R2Bucket {
       ).bind(key).first<MediaRow>()
       if (!row || !row.data) return null
       const bytes = b64ToBytes(row.data)
-      const etag = `"${bytesToB64(bytes)}"`
 
-      const body = new ReadableStream({
-        start(controller) {
-          controller.enqueue(bytes)
-          controller.close()
-        },
-      })
-
+      // Hand the bytes to `Response` directly.  A hand-built ReadableStream
+      // made the Vercel function fail before it could send the body.
       return {
-        body,
-        httpEtag: etag,
+        body: bytes as unknown as ReadableStream,
+        httpEtag: shortEtag(bytes),
         writeHttpMetadata(headers: Headers) {
           headers.set('content-type', row.content_type ?? 'application/octet-stream')
           headers.set('cache-control', row.cache_control ?? 'public, max-age=31536000, immutable')
-          headers.set('etag', etag)
+          headers.set('content-length', String(bytes.byteLength))
         },
-      }
+      } as R2ObjectBody
     },
 
     async delete(key: string): Promise<void> {
