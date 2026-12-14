@@ -10,7 +10,7 @@ import {
   sendConfirmation,
 } from '../orders'
 import { initPayment, type GatewayId } from '../payments'
-import { createLitecoinQuote, lookupLitecoinTx } from '../litecoin'
+import { createLitecoinQuote, findLitecoinPayment, lookupLitecoinTx } from '../litecoin'
 import { clientIp, hitRateLimit } from '../rate-limit'
 import { notifyOrderPlaced, notifyPaymentClaim, safeNotify } from '../discord'
 import { cleanText, isValidEmail, normalizeEmail, nowIso, orderNumber, randomId, safeJsonParse, toInt } from '../util'
@@ -704,6 +704,54 @@ publicRoutes.post('/orders/:orderNumber/crypto-check', async (c) => {
     amount: order.total,
     reference: txid,
     payload: lookup.payload,
+    origin: requestOrigin(c),
+  })
+  if (!result.ok) return c.json({ error: result.reason ?? 'Could not settle this payment.' }, 409)
+
+  const fresh = (await findOrder(c.env, number))!
+  const items = await findOrderItems(c.env, fresh.id)
+  return c.json({ order: publicOrder(fresh, items, true), verified: true })
+})
+
+// Watches the wallet address for this order, so the buyer never has to paste a
+// transaction ID. The chain and the amount decide; nothing here trusts the
+// browser.
+publicRoutes.post('/orders/:orderNumber/crypto-watch', async (c) => {
+  const number = c.req.param('orderNumber')
+  let body: { token?: string }
+  try {
+    body = await c.req.json()
+  } catch {
+    return c.json({ error: 'Invalid request body' }, 400)
+  }
+
+  const order = await findOrder(c.env, number)
+  if (!order || order.access_token !== String(body.token ?? '')) {
+    return c.json({ error: 'Order not found.' }, 404)
+  }
+  if (order.payment_status === 'paid') return c.json({ paid: true, alreadyPaid: true })
+  if (order.payment_gateway !== 'litecoin' || !order.crypto_amount || !order.crypto_address) {
+    return c.json({ error: 'Start a Litecoin payment for this order first.' }, 409)
+  }
+
+  const since = Date.parse(order.created_at) || Date.now() - 24 * 60 * 60 * 1000
+  const usedRows = await c.env.DB.prepare(
+    "SELECT payment_ref FROM orders WHERE payment_gateway = 'litecoin' AND payment_ref IS NOT NULL AND id != ?",
+  )
+    .bind(order.id)
+    .all<{ payment_ref: string }>()
+  const used = new Set((usedRows.results ?? []).map((row) => row.payment_ref))
+
+  const found = await findLitecoinPayment(c.env, order.crypto_address, Number(order.crypto_amount), since, used)
+  if (!found.ok || !found.txid) {
+    return c.json({ pending: true, error: found.reason }, 409)
+  }
+
+  const result = await fulfilOrder(c.env, order.order_number, {
+    gateway: 'litecoin',
+    amount: order.total,
+    reference: found.txid,
+    payload: found.payload,
     origin: requestOrigin(c),
   })
   if (!result.ok) return c.json({ error: result.reason ?? 'Could not settle this payment.' }, 409)

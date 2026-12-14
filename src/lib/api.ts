@@ -164,6 +164,12 @@ export const api = {
       body: JSON.stringify({ token, txid }),
     }),
 
+  watchLitecoin: (orderNumber: string, token: string) =>
+    request<{ order?: Order; verified?: boolean; paid?: boolean }>(
+      `/api/orders/${encodeURIComponent(orderNumber)}/crypto-watch`,
+      { method: 'POST', body: JSON.stringify({ token }) },
+    ),
+
   order: (orderNumber: string, token: string) =>
     request<{ order: Order; timeline: TimelineStep[] }>(
       `/api/orders/${encodeURIComponent(orderNumber)}?token=${encodeURIComponent(token)}`,

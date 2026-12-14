@@ -83,34 +83,36 @@ export function ManualPayPage() {
     }
   }
 
-  // A submitted Litecoin txid is re-checked on-chain until the order releases,
-  // so the buyer can leave this page open and watch it settle.
+  // The wallet address is watched on-chain, so the buyer only has to send the
+  // coins. Every 20 seconds the server looks for a matching transfer and
+  // releases the order by itself — no txid and no admin needed.
   useEffect(() => {
     if (!order || !token) return
-    const txid = (order.paymentRef ?? '').trim()
-    if (
-      order.paymentGateway !== 'litecoin' ||
-      order.paymentStatus === 'paid' ||
-      !/^[0-9a-f]{64}$/i.test(txid)
-    ) {
-      return
-    }
+    if (order.paymentGateway !== 'litecoin' || order.paymentStatus === 'paid' || !order.litecoin) return
     let stopped = false
     const check = async () => {
       try {
-        const res = await api.checkLitecoin(order.orderNumber, token, txid)
-        if (!stopped && res.order) setOrder(res.order)
+        const res = await api.watchLitecoin(order.orderNumber, token)
+        if (stopped || !res.order) return
+        setOrder(res.order)
+        if (res.order.paymentStatus === 'paid') {
+          setNotice({
+            type: 'ok',
+            message: 'Payment found on the Litecoin network. Your order is delivered — open it to see the details.',
+          })
+        }
       } catch {
-        // Still waiting for a confirmation, or the explorer is busy: retry.
+        // No matching transfer yet, or the explorer is busy: keep watching.
       }
     }
-    const timer = setInterval(check, 25000)
+    void check()
+    const timer = setInterval(check, 20000)
     return () => {
       stopped = true
       clearInterval(timer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, order?.paymentRef, token])
+  }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, order?.litecoin, token])
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -119,6 +121,13 @@ export function ManualPayPage() {
     setNotice(null)
     const txid = reference.trim()
     try {
+      if (order.paymentGateway === 'litecoin' && !txid) {
+        setNotice({
+          type: 'wait',
+          message: 'Send the exact amount first. This page checks the Litecoin network every 20 seconds and releases the order by itself.',
+        })
+        return
+      }
       if (order.paymentGateway === 'litecoin') {
         try {
           // The chain decides this, not the browser: a matching transfer with
@@ -299,13 +308,17 @@ export function ManualPayPage() {
                     <span>Quote valid until</span>
                     <b>{formatDate(quote.expiresAt, true)}</b>
                   </div>
+                  <div className="crypto-line">
+                    <span>Status</span>
+                    <b>Watching this address for your payment…</b>
+                  </div>
 
                   <div className="alert alert--info mt-2">
                     <Lock />
                     <span>
                       Send <b>Litecoin (LTC) only</b> — not BTC, not USDT and not BEP-20. Sending another asset to
-                      this address will lose the funds. Your order releases automatically when the transfer gets
-                      enough confirmations.
+                      this address will lose the funds. We watch this address for you: send the exact amount and the
+                      order releases by itself. You do not need to submit a transaction ID.
                     </span>
                   </div>
                 </>
@@ -376,10 +389,10 @@ export function ManualPayPage() {
           </div>
 
           <div className="order-block">
-            <h2>Submit your transaction ID</h2>
+            <h2>{isLitecoin ? 'Transaction ID (optional)' : 'Submit your transaction ID'}</h2>
             <p className="small" style={{ marginBottom: '0.8rem' }}>
               {isLitecoin
-                ? 'Paste the transaction ID (txid) from your wallet. We check the Litecoin network and release the order as soon as the transfer is confirmed.'
+                ? 'We find your payment by itself. Paste the transaction ID only if you want to check it right now.'
                 : 'Paste the TrxID from your bKash confirmation so we can match the transfer to this order.'}
             </p>
 
@@ -406,7 +419,7 @@ export function ManualPayPage() {
                   placeholder={isLitecoin ? '64-character transaction hash' : 'e.g. 8N7A2BC3D4'}
                   autoComplete="off"
                   spellCheck={false}
-                  required
+                  required={!isLitecoin}
                 />
                 <p className="form-hint">
                   {isLitecoin
@@ -430,9 +443,9 @@ export function ManualPayPage() {
               <button
                 className="btn btn--accent"
                 type="submit"
-                disabled={submitting || reference.trim().length < 6 || !canSubmit}
+                disabled={submitting || (isLitecoin ? false : reference.trim().length < 6) || !canSubmit}
               >
-                {submitting ? 'Checking…' : isLitecoin ? 'Check payment now' : 'Submit for verification'}{' '}
+                {submitting ? 'Checking…' : isLitecoin ? 'Check a transaction ID' : 'Submit for verification'}{' '}
                 {!submitting && <ArrowRight />}
               </button>
             </form>

@@ -3579,6 +3579,59 @@ async function createLitecoinQuote(env, order2) {
     }
   };
 }
+function outputAddress(out) {
+  return out.scriptpubkey_address ?? out.scriptPubKey?.address;
+}
+async function findLitecoinPayment(env, address, expectedLtc, sinceMs, exclude) {
+  const explorer = (env.LTC_EXPLORER_API || EXPLORER_FALLBACK).replace(/\/+$/, "");
+  let txs;
+  try {
+    const res = await fetch(`${explorer}/address/${address}/txs`, {
+      headers: { accept: "application/json" },
+      signal: AbortSignal.timeout(8e3)
+    });
+    if (!res.ok) return { ok: false, reason: "The Litecoin explorer is unavailable right now. We keep trying." };
+    txs = await res.json();
+  } catch {
+    return { ok: false, reason: "Could not reach the Litecoin explorer. We keep trying." };
+  }
+  const required = Math.max(0, Number(env.LTC_CONFIRMATIONS ?? "1") || 0);
+  let tip = 0;
+  try {
+    const tipRes = await fetch(`${explorer}/blocks/tip/height`, {
+      headers: { accept: "text/plain" },
+      signal: AbortSignal.timeout(8e3)
+    });
+    tip = Number(await tipRes.text());
+  } catch {
+    tip = 0;
+  }
+  const earliest = sinceMs - 6 * 60 * 60 * 1e3;
+  let best = null;
+  for (const tx of txs ?? []) {
+    const received = (tx.vout ?? []).filter((out) => outputAddress(out) === address).reduce((sum, out) => sum + Number(out.value ?? 0), 0);
+    if (received <= 0) continue;
+    if (received < Math.round(expectedLtc * 1e8) * 0.99) continue;
+    if (!tx.txid || !tx.status?.confirmed) continue;
+    if (exclude?.has(tx.txid)) continue;
+    if (tx.status.block_time && tx.status.block_time * 1e3 < earliest) continue;
+    const confirmations = tip && tx.status.block_height ? Math.max(1, tip - tx.status.block_height + 1) : 1;
+    if (confirmations < required) continue;
+    if (!best || (tx.status.block_time ?? 0) < (best.tx.status?.block_time ?? 0)) {
+      best = { tx, received, confirmations };
+    }
+  }
+  if (!best) {
+    return { ok: false, reason: "No confirmed Litecoin transfer for this order yet. This page checks again every 20 seconds." };
+  }
+  return {
+    ok: true,
+    txid: best.tx.txid,
+    received: best.received,
+    confirmations: best.confirmations,
+    payload: best.tx
+  };
+}
 async function lookupLitecoinTx(env, txid, address, expectedLtc) {
   if (!/^[0-9a-fA-F]{64}$/.test(txid)) {
     return { ok: false, reason: "That does not look like a Litecoin transaction ID (64 hex characters)." };
@@ -3598,15 +3651,16 @@ async function lookupLitecoinTx(env, txid, address, expectedLtc) {
   } catch {
     return { ok: false, reason: "Could not reach the Litecoin explorer. Try again shortly." };
   }
-  const received = (tx.vout ?? []).filter((out) => out?.scriptPubKey?.address === address).reduce((sum, out) => sum + Number(out.value ?? 0), 0);
+  const received = (tx.vout ?? []).filter((out) => outputAddress(out) === address).reduce((sum, out) => sum + Number(out.value ?? 0), 0);
+  const expectedSats = Math.round(expectedLtc * 1e8);
   if (received <= 0) {
     return { ok: false, reason: "That transaction has no output to our Litecoin address." };
   }
-  if (received + 1e-8 < expectedLtc * 0.99) {
+  if (received < expectedSats * 0.99) {
     return {
       ok: false,
       received,
-      reason: `Underpaid: the transaction sends ${received.toFixed(8)} LTC but this order needs ${expectedLtc.toFixed(
+      reason: `Underpaid: the transaction sends ${(received / 1e8).toFixed(8)} LTC but this order needs ${expectedLtc.toFixed(
         8
       )} LTC. Contact support with the transaction ID.`
     };
@@ -5146,6 +5200,43 @@ var init_public = __esm({
         amount: order2.total,
         reference: txid,
         payload: lookup.payload,
+        origin: requestOrigin(c)
+      });
+      if (!result.ok) return c.json({ error: result.reason ?? "Could not settle this payment." }, 409);
+      const fresh = await findOrder(c.env, number);
+      const items = await findOrderItems(c.env, fresh.id);
+      return c.json({ order: publicOrder(fresh, items, true), verified: true });
+    });
+    publicRoutes.post("/orders/:orderNumber/crypto-watch", async (c) => {
+      const number = c.req.param("orderNumber");
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const order2 = await findOrder(c.env, number);
+      if (!order2 || order2.access_token !== String(body.token ?? "")) {
+        return c.json({ error: "Order not found." }, 404);
+      }
+      if (order2.payment_status === "paid") return c.json({ paid: true, alreadyPaid: true });
+      if (order2.payment_gateway !== "litecoin" || !order2.crypto_amount || !order2.crypto_address) {
+        return c.json({ error: "Start a Litecoin payment for this order first." }, 409);
+      }
+      const since = Date.parse(order2.created_at) || Date.now() - 24 * 60 * 60 * 1e3;
+      const usedRows = await c.env.DB.prepare(
+        "SELECT payment_ref FROM orders WHERE payment_gateway = 'litecoin' AND payment_ref IS NOT NULL AND id != ?"
+      ).bind(order2.id).all();
+      const used = new Set((usedRows.results ?? []).map((row) => row.payment_ref));
+      const found = await findLitecoinPayment(c.env, order2.crypto_address, Number(order2.crypto_amount), since, used);
+      if (!found.ok || !found.txid) {
+        return c.json({ pending: true, error: found.reason }, 409);
+      }
+      const result = await fulfilOrder(c.env, order2.order_number, {
+        gateway: "litecoin",
+        amount: order2.total,
+        reference: found.txid,
+        payload: found.payload,
         origin: requestOrigin(c)
       });
       if (!result.ok) return c.json({ error: result.reason ?? "Could not settle this payment." }, 409);

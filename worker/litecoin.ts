@@ -129,6 +129,108 @@ export async function createLitecoinQuote(
   }
 }
 
+export interface LtcAddressPayment {
+  ok: boolean
+  reason?: string
+  txid?: string
+  received?: number
+  confirmations?: number
+  payload?: unknown
+}
+
+interface ExplorerOut {
+  value?: number
+  scriptpubkey_address?: string
+  scriptPubKey?: { address?: string }
+}
+
+interface ExplorerTx {
+  txid?: string
+  status?: { confirmed?: boolean; block_height?: number; block_time?: number }
+  vout?: ExplorerOut[]
+}
+
+/** Esplora-style APIs use `scriptpubkey_address`; Core-style APIs use `scriptPubKey.address`. */
+function outputAddress(out: ExplorerOut): string | undefined {
+  return out.scriptpubkey_address ?? out.scriptPubKey?.address
+}
+
+/**
+ * Finds a transfer to our address that matches this order without asking the
+ * buyer for a txid. Only recent, confirmed transfers of at least 99% of the
+ * quoted amount qualify, so an old payment cannot pay a new order.
+ */
+export async function findLitecoinPayment(
+  env: Env,
+  address: string,
+  expectedLtc: number,
+  sinceMs: number,
+  exclude?: Set<string>,
+): Promise<LtcAddressPayment> {
+  const explorer = (env.LTC_EXPLORER_API || EXPLORER_FALLBACK).replace(/\/+$/, '')
+
+  let txs: ExplorerTx[]
+  try {
+    const res = await fetch(`${explorer}/address/${address}/txs`, {
+      headers: { accept: 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!res.ok) return { ok: false, reason: 'The Litecoin explorer is unavailable right now. We keep trying.' }
+    txs = (await res.json()) as ExplorerTx[]
+  } catch {
+    return { ok: false, reason: 'Could not reach the Litecoin explorer. We keep trying.' }
+  }
+
+  const required = Math.max(0, Number(env.LTC_CONFIRMATIONS ?? '1') || 0)
+  let tip = 0
+  try {
+    const tipRes = await fetch(`${explorer}/blocks/tip/height`, {
+      headers: { accept: 'text/plain' },
+      signal: AbortSignal.timeout(8000),
+    })
+    tip = Number(await tipRes.text())
+  } catch {
+    tip = 0
+  }
+
+  // Six hours of slack absorbs clock drift between the explorer and us.
+  const earliest = sinceMs - 6 * 60 * 60 * 1000
+  let best: { tx: ExplorerTx; received: number; confirmations: number } | null = null
+
+  for (const tx of txs ?? []) {
+    const received = (tx.vout ?? [])
+      .filter((out) => outputAddress(out) === address)
+      .reduce((sum, out) => sum + Number(out.value ?? 0), 0)
+    if (received <= 0) continue
+    if (received < Math.round(expectedLtc * 1e8) * 0.99) continue
+    if (!tx.txid || !tx.status?.confirmed) continue
+    if (exclude?.has(tx.txid)) continue
+    if (tx.status.block_time && tx.status.block_time * 1000 < earliest) continue
+
+    const confirmations =
+      tip && tx.status.block_height ? Math.max(1, tip - tx.status.block_height + 1) : 1
+    if (confirmations < required) continue
+
+    // Oldest unused transfer wins, so two orders for the same amount each get
+    // their own payment.
+    if (!best || (tx.status.block_time ?? 0) < (best.tx.status?.block_time ?? 0)) {
+      best = { tx, received, confirmations }
+    }
+  }
+
+  if (!best) {
+    return { ok: false, reason: 'No confirmed Litecoin transfer for this order yet. This page checks again every 20 seconds.' }
+  }
+
+  return {
+    ok: true,
+    txid: best.tx.txid,
+    received: best.received,
+    confirmations: best.confirmations,
+    payload: best.tx,
+  }
+}
+
 export interface LtcLookup {
   ok: boolean
   reason?: string
@@ -154,10 +256,7 @@ export async function lookupLitecoinTx(
   }
   const explorer = (env.LTC_EXPLORER_API || EXPLORER_FALLBACK).replace(/\/+$/, '')
 
-  let tx: {
-    status?: { confirmed?: boolean; block_height?: number }
-    vout?: { value?: number; scriptPubKey?: { address?: string } }[]
-  }
+  let tx: ExplorerTx
   try {
     const res = await fetch(`${explorer}/tx/${txid}`, {
       headers: { accept: 'application/json' },
@@ -172,18 +271,20 @@ export async function lookupLitecoinTx(
     return { ok: false, reason: 'Could not reach the Litecoin explorer. Try again shortly.' }
   }
 
+  // Explorer values are satoshis, so compare in satoshis.
   const received = (tx.vout ?? [])
-    .filter((out) => out?.scriptPubKey?.address === address)
+    .filter((out) => outputAddress(out) === address)
     .reduce((sum, out) => sum + Number(out.value ?? 0), 0)
+  const expectedSats = Math.round(expectedLtc * 1e8)
 
   if (received <= 0) {
     return { ok: false, reason: 'That transaction has no output to our Litecoin address.' }
   }
-  if (received + 1e-8 < expectedLtc * 0.99) {
+  if (received < expectedSats * 0.99) {
     return {
       ok: false,
       received,
-      reason: `Underpaid: the transaction sends ${received.toFixed(8)} LTC but this order needs ${expectedLtc.toFixed(
+      reason: `Underpaid: the transaction sends ${(received / 1e8).toFixed(8)} LTC but this order needs ${expectedLtc.toFixed(
         8,
       )} LTC. Contact support with the transaction ID.`,
     }
