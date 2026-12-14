@@ -18,7 +18,10 @@ diff --git a/server/handler.ts b/server/handler.ts
      ASSETS: null,
      APP_NAME: process.env.APP_NAME ?? 'BlackHole MarketPlace',
      APP_ORIGIN: process.env.APP_ORIGIN ?? null,
-@@ -105,7 +106,7 @@ export function Nav() {
+diff --git a/src/components/Nav.tsx b/src/components/Nav.tsx
+--- a/src/components/Nav.tsx
++++ b/src/components/Nav.tsx
+@@ -105,7 +105,7 @@ export function Nav() {
              </Link>
            ))}
            <Link to="/account" onClick={() => setOpen(false)}>
