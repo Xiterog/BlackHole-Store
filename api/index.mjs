@@ -5369,6 +5369,49 @@ var init_public = __esm({
       const items = await findOrderItems(c.env, fresh.id);
       return c.json({ order: publicOrder(fresh, items, true), verified: true });
     });
+    publicRoutes.post("/orders/:orderNumber/bkash-start", async (c) => {
+      const number = c.req.param("orderNumber");
+      let body;
+      try {
+        body = await c.req.json();
+      } catch {
+        return c.json({ error: "Invalid request body" }, 400);
+      }
+      const order2 = await findOrder(c.env, number);
+      if (!order2 || order2.access_token !== String(body.token ?? "")) {
+        return c.json({ error: "Order not found." }, 404);
+      }
+      if (order2.payment_status === "paid") return c.json({ error: "This order is already paid.", alreadyPaid: true }, 409);
+      if (order2.status === "cancelled") return c.json({ error: "This order was cancelled." }, 409);
+      if (order2.payment_gateway !== "bkash") {
+        return c.json({ error: "Start a bKash payment for this order first." }, 409);
+      }
+      if (!droploConfigured(c.env)) {
+        return c.json({ error: "bKash automatic payment is not configured yet." }, 503);
+      }
+      const limiter = await hitRateLimit(c.env, `bkash-start:${clientIp(c)}`, 10, 10 * 60 * 1e3);
+      if (limiter.limited) {
+        return c.json({ error: "Too many bKash payment attempts from this connection. Please wait a few minutes." }, 429);
+      }
+      const returnUrl = `${requestOrigin(c)}/pay/manual?order=${encodeURIComponent(number)}&token=${encodeURIComponent(order2.access_token)}`;
+      const charge = await createDroploCharge(
+        c.env,
+        {
+          order_number: order2.order_number,
+          total: order2.total,
+          customer_name: order2.customer_name,
+          customer_email: order2.customer_email
+        },
+        returnUrl
+      );
+      if (!charge.paymentUrl) {
+        return c.json({ error: charge.error ?? "Could not start the bKash payment page." }, 502);
+      }
+      await c.env.DB.prepare(
+        "UPDATE orders SET payment_method = 'droplo', payment_invoice_id = ?, updated_at = ? WHERE id = ?"
+      ).bind(charge.invoiceId ?? null, nowIso(), order2.id).run();
+      return c.json({ redirectUrl: charge.paymentUrl });
+    });
     publicRoutes.post("/orders/:orderNumber/bkash-check", async (c) => {
       const number = c.req.param("orderNumber");
       let body;

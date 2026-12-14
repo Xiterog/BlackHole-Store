@@ -29,6 +29,8 @@ export function ManualPayPage() {
   const [notice, setNotice] = useState<{ type: 'ok' | 'err' | 'wait'; message: string } | null>(null)
   const [copied, setCopied] = useState<string | null>(null)
   const [checkingBkash, setCheckingBkash] = useState(false)
+  const [startingBkash, setStartingBkash] = useState(false)
+  const [startError, setStartError] = useState<string | null>(null)
   // Droplo sends the buyer back with ?invoice_id=...; the server verifies it.
   const [invoiceId] = useState(() => {
     const query = new URLSearchParams(path.split('?')[1] ?? '')
@@ -155,6 +157,23 @@ export function ManualPayPage() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order?.orderNumber, order?.paymentStatus, order?.paymentGateway, activeInvoiceId, token, config?.payments.bkashAuto])
+
+  // A cancelled or never-started payment can be started again for the same
+  // order: the server makes a new Droplo invoice and we send the buyer to it.
+  const startBkashPayment = async () => {
+    if (!order || !token) return
+    setStartingBkash(true)
+    setStartError(null)
+    try {
+      const res = await api.startBkash(order.orderNumber, token)
+      if (!res.redirectUrl) throw new Error('The bKash payment page could not be started.')
+      window.location.assign(res.redirectUrl)
+      return
+    } catch (err) {
+      setStartError((err as Error).message)
+      setStartingBkash(false)
+    }
+  }
 
   const checkBkashNow = async () => {
     if (!order || !token) return
@@ -300,7 +319,9 @@ export function ManualPayPage() {
   }
 
   const isLitecoin = method === 'litecoin'
-  const bkashPaymentStarted = Boolean(invoiceId || order.paymentInvoiceId)
+  // A cancelled payment counts as not started, even when the old invoice id is
+  // still saved on the order, so the page offers the start button again.
+  const bkashPaymentStarted = !cancelled && Boolean(invoiceId || order.paymentInvoiceId)
   const quote = order.litecoin
   const bkashNumber = config?.payments.bkashNumber ?? ''
   const canSubmit = !isLitecoin || Boolean(quote)
@@ -447,9 +468,23 @@ export function ManualPayPage() {
                     <ClockIcon />
                     <span>
                       {cancelled
-                        ? 'You closed the bKash payment page, so no payment was started. This order is still unpaid. Send the money to our number by hand below, or contact support to start a new bKash payment.'
-                        : 'No bKash payment was started for this order. Send the money to our number by hand below, or contact support to start a bKash payment.'}
+                        ? 'You closed the bKash payment page, so no payment was started. This order is still unpaid. Start the bKash payment again below, or send the money to our number by hand.'
+                        : 'No bKash payment was started for this order. Start the bKash payment below, or send the money to our number by hand.'}
                     </span>
+                  </div>
+                )}
+                {config?.payments.bkashAuto && !bkashPaymentStarted && (
+                  <div className="row mt-1">
+                    <button className="btn btn--accent btn--sm" onClick={startBkashPayment} disabled={startingBkash}>
+                      {startingBkash ? 'Starting the bKash payment…' : 'Start bKash payment'}
+                      {!startingBkash && <ArrowRight />}
+                    </button>
+                  </div>
+                )}
+                {startError && (
+                  <div className="alert alert--error mt-2" role="status">
+                    <Shield />
+                    <span>{startError}</span>
                   </div>
                 )}
                 <div className="crypto-line">

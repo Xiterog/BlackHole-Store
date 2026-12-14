@@ -167,6 +167,12 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ token, invoice_id: invoiceId }) },
     ),
 
+  startBkash: (orderNumber: string, token: string) =>
+    request<{ redirectUrl: string }>(`/api/orders/${encodeURIComponent(orderNumber)}/bkash-start`, {
+      method: 'POST',
+      body: JSON.stringify({ token }),
+    }),
+
   checkLitecoin: (orderNumber: string, token: string, txid: string) =>
     request<{ order?: Order; verified?: boolean }>(`/api/orders/${encodeURIComponent(orderNumber)}/crypto-check`, {
       method: 'POST',
