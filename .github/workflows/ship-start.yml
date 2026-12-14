@@ -1,0 +1,31 @@
+name: Ship bKash restart button
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch
+        run: |
+          base64 -d ship/start.b64 | gunzip > /tmp/start.patch
+          git apply --whitespace=nowarn /tmp/start.patch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npm run build
+      - name: Commit and push
+        run: |
+          git config user.name "ship-bot"
+          git config user.email "ship-bot@users.noreply.github.com"
+          git add worker server src api/index.mjs
+          git commit -m "Let the payment page start a new bKash payment"
+          git push origin HEAD:main
+      - name: Remove ship files
+        run: |
+          git rm -q ship/start.b64 .github/workflows/ship-start.yml
+          git commit -m "Remove temporary bKash restart ship files"
+          git push origin HEAD:main
