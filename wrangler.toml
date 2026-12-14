@@ -1,12 +1,12 @@
+# Cloudflare Worker configuration. The Vercel deployment uses the same Worker
+# through server/handler.ts and reads these as Vercel environment variables.
 name = "blackhole-marketplace"
 main = "worker/index.ts"
-compatibility_date = "2024-12-01"
+compatibility_date = "2025-01-01"
 
 [assets]
+# The SPA shell is served by the Worker fallback from this directory.
 directory = "./dist"
-binding = "ASSETS"
-not_found_handling = "none"
-html_handling = "none"
 
 [vars]
 APP_NAME = "BlackHole MarketPlace"
@@ -17,11 +17,13 @@ PAYMENTS_MODE = "manual"
 BKASH_NUMBER = "01973582013"
 LTC_ADDRESS = "ltc1qqx73xpk4n6pq37y0lzg346cegwn64lsfy0vv3w"
 
-# Fixed BDT per 1 LTC (public information). A fixed rate means every visitor is
-# quoted the same amount and a CoinGecko outage or price spike cannot move it.
-# Refresh this deliberately when the market has moved; the buyer still always
-# sends the exact amount shown on their order.
-LTC_BDT_RATE = "4332"
+# BDT per 1 US dollar for Litecoin payments (public information). The store
+# counts $1 as 134 BDT, so an order of 1340 BDT is quoted as $10 worth of LTC.
+USD_BDT_RATE = "134"
+
+# Optional fixed USD price of 1 LTC. When empty, the live CoinGecko price is
+# used with a 5 minute cache. The BDT amount is always dollars x USD_BDT_RATE.
+LTC_USD_RATE = ""
 
 # Fixed BDT per 1 USDT, used only to show an approximate dollar price next to
 # the BDT price. USDT is not accepted as a payment method; buyers still pay the
@@ -36,8 +38,3 @@ USDT_BDT_RATE = "124"
 binding = "DB"
 database_name = "blackhole-db"
 database_id = "00000000-0000-0000-0000-000000000000"
-
-# Local media bucket for admin image uploads.
-[[r2_buckets]]
-binding = "FILES"
-bucket_name = "blackhole-media"

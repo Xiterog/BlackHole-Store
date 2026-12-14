@@ -3,6 +3,15 @@ import { nowIso } from './util'
 const EXPLORER_FALLBACK = 'https://litecoinspace.org/api'
 const RATE_CACHE_MS = 5 * 60 * 1000
 
+// The store counts 1 US dollar as 134 BDT for Litecoin payments.
+const USD_BDT_FALLBACK = 134
+
+/** BDT per US dollar used to price Litecoin orders. */
+export function usdPerDollar(env: Env): number {
+  const fixed = Number(env.USD_BDT_RATE ?? '')
+  return Number.isFinite(fixed) && fixed > 0 ? fixed : USD_BDT_FALLBACK
+}
+
 export function litecoinConfigured(env: Env): boolean {
   return Boolean(env.LTC_ADDRESS)
 }
@@ -27,37 +36,42 @@ export interface LitecoinOrderRef {
 }
 
 /**
- * BDT per LTC. Prefers a merchant-set fixed rate, then a 5 minute database
- * cache, then CoinGecko. A fixed rate is recommended for production so a
- * payment quote cannot be manipulated by an exchange outage.
+ * USD per LTC. Prefers a merchant-set fixed LTC_USD_RATE, then a 5 minute
+ * database cache, then CoinGecko. The order total is then converted to dollars
+ * at `USD_BDT_RATE` (134 BDT = $1), so the buyer sends the market value.
  */
-export async function getLtcRate(env: Env): Promise<number> {
-  const fixed = Number(env.LTC_BDT_RATE)
+async function getLtcUsdRate(env: Env): Promise<number> {
+  const fixed = Number(env.LTC_USD_RATE)
   if (Number.isFinite(fixed) && fixed > 0) return fixed
 
-  const cached = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ltc_rate'`).first<{ value: string }>()
+  const cached = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'ltc_usd_rate'`).first<{ value: string }>()
   if (cached) {
     try {
-      const parsed = JSON.parse(cached.value) as { rate?: number; at?: number }
-      if (parsed.rate && parsed.at && Date.now() - parsed.at < RATE_CACHE_MS) return Number(parsed.rate)
+      const parsed = JSON.parse(cached.value) as { usd?: number; at?: number }
+      if (parsed.usd && parsed.at && Date.now() - parsed.at < RATE_CACHE_MS) return Number(parsed.usd)
     } catch {
       /* refresh below */
     }
   }
 
-  const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=litecoin&vs_currencies=bdt', {
+  const res = await fetch('https://api.coingecko.com/api/v3/simple/price?ids=litecoin&vs_currencies=usd', {
     headers: { accept: 'application/json' },
     signal: AbortSignal.timeout(8000),
   })
   if (!res.ok) throw new Error('Litecoin exchange rate is unavailable right now.')
-  const data = (await res.json()) as { litecoin?: { bdt?: number } }
-  const rate = Number(data.litecoin?.bdt)
-  if (!Number.isFinite(rate) || rate <= 0) throw new Error('Litecoin exchange rate is unavailable right now.')
+  const data = (await res.json()) as { litecoin?: { usd?: number } }
+  const usd = Number(data.litecoin?.usd)
+  if (!Number.isFinite(usd) || usd <= 0) throw new Error('Litecoin exchange rate is unavailable right now.')
 
-  await env.DB.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('ltc_rate', ?)`)
-    .bind(JSON.stringify({ rate, at: Date.now() }))
+  await env.DB.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('ltc_usd_rate', ?)`)
+    .bind(JSON.stringify({ usd, at: Date.now() }))
     .run()
-  return rate
+  return usd
+}
+
+/** BDT per LTC: the dollar price of LTC times the BDT per dollar rate. */
+export async function getLtcRate(env: Env): Promise<number> {
+  return (await getLtcUsdRate(env)) * usdPerDollar(env)
 }
 
 /**

@@ -63,7 +63,8 @@ export interface Env {
   DISCORD_CHANNEL_ID?: string
   DISCORD_WEBHOOK_URL?: string
   LTC_ADDRESS?: string
-  LTC_BDT_RATE?: string
+  USD_BDT_RATE?: string
+  LTC_USD_RATE?: string
   USDT_BDT_RATE?: string
   LTC_CONFIRMATIONS?: string
   LTC_EXPLORER_API?: string
